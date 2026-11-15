@@ -74,4 +74,177 @@ test_that("mPCA handles single-level group gracefully without false p = 1.000", 
     )
     expect_s3_class(res_single, "mPCAResults")
     expect_true(is.na(res_single$scorePlot$state$p_val))
+    expect_true("pcaPermutationWarn" %in% res_single$itemNames)
+
+    # With scorePlot = FALSE, permutation test and its warning are skipped
+    res_no_score <- mPCA_fn(
+        data = df,
+        vars = c("x1", "x2", "x3"),
+        group = NULL,
+        selgroup = NULL,
+        classVar = "g",
+        scorePlot = FALSE,
+        npc = 2
+    )
+    expect_s3_class(res_no_score, "mPCAResults")
+    expect_null(res_no_score$scorePlot$state$p_val)
+    expect_false("pcaPermutationWarn" %in% res_no_score$itemNames)
+
+    # Identical group centroids produce zero between-group variance and emit pcaPermZeroWarn
+    df_ident <- data.frame(
+        g = factor(rep(c("A", "B"), each = 6)),
+        x1 = rep(c(1, 2, 3, -1, -2, -3), 2),
+        x2 = rep(c(2, -1, 0, 1, -2, 0), 2),
+        x3 = rep(c(-1, 3, 1, 0, -2, -1), 2)
+    )
+    res_ident <- mPCA_fn(
+        data = df_ident,
+        vars = c("x1", "x2", "x3"),
+        group = NULL,
+        selgroup = NULL,
+        classVar = "g",
+        scorePlot = TRUE,
+        npc = 2
+    )
+    expect_s3_class(res_ident, "mPCAResults")
+    expect_true(is.na(res_ident$scorePlot$state$p_val))
+    expect_true("pcaPermZeroWarn" %in% res_ident$itemNames)
+})
+
+test_that("mPCA uses deterministic seed without polluting RNG and warns on >2 classVar levels", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R"), pattern = "^mpca\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+    mPCA_fn <- if (exists("mPCA", mode = "function")) mPCA else jYS::mPCA
+
+    set.seed(2026)
+    df2 <- data.frame(
+        g = factor(rep(c("A", "B"), each = 25)),
+        x1 = c(rnorm(25, 0), rnorm(25, 1.5)),
+        x2 = rnorm(50),
+        x3 = rnorm(50),
+        x4 = rnorm(50)
+    )
+
+    invisible(runif(1))
+    seed_before <- .Random.seed
+
+    res1 <- mPCA_fn(
+        data = df2,
+        vars = c("x1", "x2", "x3", "x4"),
+        group = NULL,
+        selgroup = NULL,
+        classVar = "g",
+        npc = 2,
+        scorePlot = TRUE,
+        kmeansTable = TRUE,
+        regTable = TRUE,
+        regKFold = 3,
+        seed = 77
+    )
+    expect_identical(.Random.seed, seed_before)
+    expect_false("pcaRegDroppedLevelsWarn" %in% res1$itemNames)
+    expect_false("dropped_levels_note" %in% names(res1$regTable$notes))
+
+    set.seed(9999)
+    invisible(runif(10))
+    res2 <- mPCA_fn(
+        data = df2,
+        vars = c("x1", "x2", "x3", "x4"),
+        group = NULL,
+        selgroup = NULL,
+        classVar = "g",
+        npc = 2,
+        scorePlot = TRUE,
+        kmeansTable = TRUE,
+        regTable = TRUE,
+        regKFold = 3,
+        seed = 77
+    )
+    expect_equal(res1$scorePlot$state$p_val, res2$scorePlot$state$p_val)
+    expect_equal(res1$kmeansTable$asDF, res2$kmeansTable$asDF)
+    expect_equal(res1$regTable$asDF, res2$regTable$asDF)
+
+    # >= 3 non-empty levels in classVar emit Notice and regTable footnote
+    df3 <- data.frame(
+        g = factor(rep(c("A", "B", "C"), each = 15)),
+        x1 = c(rnorm(15, 0), rnorm(15, 2), rnorm(15, -2)),
+        x2 = rnorm(45),
+        x3 = rnorm(45)
+    )
+    res3 <- mPCA_fn(
+        data = df3,
+        vars = c("x1", "x2", "x3"),
+        group = NULL,
+        selgroup = NULL,
+        classVar = "g",
+        npc = 2,
+        regTable = TRUE,
+        regKFold = 3,
+        show_roc_table = TRUE,
+        seed = 77
+    )
+    expect_true("pcaRegDroppedLevelsWarn" %in% res3$itemNames)
+    expect_true("dropped_levels_note" %in% names(res3$regTable$notes))
+    expect_match(res3$regTable$notes[["dropped_levels_note"]]$note, "excluded C")
+})
+
+test_that("mPCA Direction 4.3: palBrewer defaults to 'none' and all plots render cleanly under dark theme", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R", "jYS/R"), pattern = "^(classifier_roc|mpca\\.[hb])\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    expect_identical(mPCAOptions$new()$palBrewer, "none")
+
+    set.seed(123)
+    df_pca <- data.frame(
+        g = factor(rep(c("G1", "G2"), each = 25)),
+        x1 = c(rnorm(25, 0), rnorm(25, 1.5)),
+        x2 = rnorm(50),
+        x3 = rnorm(50),
+        x4 = rnorm(50)
+    )
+    gg_def <- suppressWarnings(jmvcore:::getGGTheme("default", 1, "spss"))
+    dark_theme <- list(color = c("#FFFFFF", "#79A6EA"), fill = c("#1E1E1E", "#A6C4F1"), palette = "spss", bw = FALSE)
+    bad_pat <- "Scale for|already present|Replacing|deprecated|legend\\.position"
+
+    for (pal in c("none", "Set1")) {
+        an <- mPCAClass$new(
+            options = mPCAOptions$new(
+                vars = c("x1", "x2", "x3", "x4"), group = "g", classVar = "g", npc = 2,
+                screePlot = TRUE, loadingsHeatmap = TRUE, cos2Heatmap = TRUE,
+                scorePlot = TRUE, biplot = TRUE, regTable = TRUE, rocPlot = TRUE, palBrewer = pal
+            ),
+            data = df_pca
+        )
+        an$run()
+        priv <- an$.__enclos_env__$private
+        plot_map <- c(
+            screePlot = ".screePlot",
+            loadingsHeatmap = ".loadingsHeatmap",
+            cos2Heatmap = ".cos2Heatmap",
+            scorePlot = ".scorePlot",
+            biplot = ".biplot",
+            rocPlot = ".rocPlot"
+        )
+        for (res_name in names(plot_map)) {
+            fn_name <- plot_map[[res_name]]
+            tmp_pdf <- tempfile(fileext = ".pdf")
+            grDevices::pdf(tmp_pdf, width = 6, height = 4)
+            msgs <- character()
+            ok <- tryCatch(
+                withCallingHandlers(
+                    priv[[fn_name]](an$results[[res_name]], gg_def, dark_theme),
+                    warning = function(w) { msgs <<- c(msgs, conditionMessage(w)); invokeRestart("muffleWarning") },
+                    message = function(m) { msgs <<- c(msgs, conditionMessage(m)); invokeRestart("muffleMessage") }
+                ),
+                finally = {
+                    if (grDevices::dev.cur() > 1L) grDevices::dev.off()
+                    unlink(tmp_pdf)
+                }
+            )
+            expect_true(isTRUE(ok))
+            expect_false(any(grepl(bad_pat, msgs, ignore.case = TRUE)), info = paste(pal, res_name, paste(msgs, collapse = " | ")))
+        }
+    }
 })

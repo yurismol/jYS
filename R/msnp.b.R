@@ -125,13 +125,23 @@ mSNPClass <- R6::R6Class(
                     if (is.null(groups) || length(groups) == 0) {
                         groups <- levels(factor(self$data[[outcome_var_name]]))
                     }
-                    for (g in groups) {
-                        groupTable$addColumn(name = paste0("grp_", g), title = g, type = "text", superTitle = .("Outcome"))
+                    obs_raw <- as.character(self$data[[outcome_var_name]])
+                    obs_raw <- obs_raw[!is.na(obs_raw) & obs_raw != ""]
+                    obs_groups <- groups[groups %in% obs_raw]
+                    if (length(obs_groups) == 0) {
+                        obs_groups <- groups
                     }
-                    # Calculate degrees of freedom
+                    for (g in groups) {
+                        col_name <- paste0("grp_", g)
+                        groupTable$addColumn(name = col_name, title = g, type = "text", superTitle = .("Outcome"))
+                        if (!(g %in% obs_groups)) {
+                            groupTable$getColumn(col_name)$setVisible(FALSE)
+                        }
+                    }
+                    # Calculate degrees of freedom based on observed groups
                     # df for a contingency table is (r - 1) * (c - 1)
-                    # c = G (number of groups), r = 2 for Genotype test, r = 3 for Polymorphism test
-                    G <- length(groups)
+                    # c = G (number of observed groups), r = 2 for Genotype test, r = 3 for Polymorphism test
+                    G <- length(obs_groups)
                     if (G < 2) G <- 2 # fallback
                     df_gt <- G - 1
                     df_poly <- 2 * (G - 1)
@@ -194,7 +204,7 @@ mSNPClass <- R6::R6Class(
             assocTable$setNote('n1', .("<b>Allelic test</b> compares allele frequencies between case and control groups using a 2×2 contingency table. Tests whether the minor allele is significantly more (or less) frequent in cases than controls."))
             assocTable$setNote('n2', .("<b>Odds Ratio (OR)</b> quantifies the strength of association between an allele/genotype and the outcome. <b>OR > 1</b> indicates increased risk, <b>OR < 1</b> indicates protective effect, <b>OR = 1</b> indicates no association. The 95% CI that does not cross 1.0 indicates significance."))
             assocTable$setNote('n3', .("<b>Genetic models</b> test the association under different inheritance patterns: <b>Codominant</b> (AA vs AB vs BB), <b>Dominant</b> (AA vs AB+BB), <b>Recessive</b> (AA+AB vs BB), <b>Overdominant</b> (AA+BB vs AB), <b>Log-additive</b> (trend test for allele dose 0/1/2)."))
-            assocTable$setNote('n4', .("<b>p-adjusted</b> is the p-value corrected for multiple testing across markers using the selected method (Bonferroni, Holm, or Benjamini–Hochberg FDR)."))
+            assocTable$setNote('n4', .("<b>p-adjusted</b> is the p-value corrected for multiple testing across markers using the selected method (Bonferroni, Holm, or Benjamini-Hochberg FDR)."))
             assocTable$setNote('n5', .("<b>Model comparison</b>: the genetic model with the lowest p-value (or lowest AIC) indicates the most likely mode of inheritance for the observed association."))
             
             popTable$setNote('n1', .("<b>MAF (Minor Allele Frequency)</b> is the frequency of the less common allele in the population. Markers with <b>MAF < 0.01</b> are typically considered monomorphic and may be excluded from analysis. <b>MAF < 0.05</b> indicates a rare variant."))
@@ -1771,6 +1781,9 @@ mSNPClass <- R6::R6Class(
                 })
                 return(res)
             }
+
+            group_non_empty <- stats::setNames(rep(FALSE, length(groups)), groups)
+            marker_active_counts <- stats::setNames(integer(length(self$options$vars)), self$options$vars)
             
             for (marker in self$options$vars) {
                 major <- private$g_alleles[[marker]]$major
@@ -1802,6 +1815,8 @@ mSNPClass <- R6::R6Class(
                 
                 # Column totals for percentages
                 col_totals <- colSums(counts)
+                group_non_empty <- group_non_empty | (col_totals > 0)
+                marker_active_counts[[marker]] <- sum(col_totals > 0)
                 
                 # Overall 3xG test for polymorphism (degrees of freedom and p-value from chi-square test)
                 test_poly <- run_chisq_test(counts)
@@ -1935,8 +1950,33 @@ mSNPClass <- R6::R6Class(
                     groupTable$addRow(rowKey = row_key, value = row_val)
                 }
             }
+
+            # Hide outcome group columns with 0 observed valid observations and sync df headers
+            for (g in groups) {
+                col_name <- paste0("grp_", g)
+                if (col_name %in% names(groupTable$columns)) {
+                    groupTable$getColumn(col_name)$setVisible(isTRUE(group_non_empty[g]))
+                }
+            }
+            G_obs <- sum(group_non_empty)
+            if (G_obs >= 2) {
+                if ("genotype_chi" %in% names(groupTable$columns)) {
+                    groupTable$getColumn("genotype_chi")$setTitle(paste0("χ² (df=", G_obs - 1, ")"))
+                }
+                if ("poly_chi" %in% names(groupTable$columns)) {
+                    groupTable$getColumn("poly_chi")$setTitle(paste0("χ² (df=", 2 * (G_obs - 1), ")"))
+                }
+            }
+            if (any(marker_active_counts > 0 & marker_active_counts != G_obs)) {
+                groupTable$setNote('df_note', .("Markers with missing data in some outcome groups are tested across observed groups only; p-values reflect marker-specific degrees of freedom."))
+            } else {
+                groupTable$setNote('df_note', NULL)
+            }
+
             if (isTRUE(self$options$signifMarkers)) {
                 groupTable$setNote('signif_legend', '* p < .05, ** p < .01, *** p < .001')
+            } else {
+                groupTable$setNote('signif_legend', NULL)
             }
         },
         
@@ -2448,131 +2488,171 @@ mSNPClass <- R6::R6Class(
             TRUE
         },
         
-        .plotQQ = function(image, ...) {
+        .getSnpThemeInfo = function(theme = NULL, ggtheme = NULL) {
+            fg <- if (!is.null(theme) && !is.null(theme$color) && length(theme$color) >= 1L) theme$color[1] else "#333333"
+            bg <- if (!is.null(theme) && !is.null(theme$fill) && length(theme$fill) >= 1L) theme$fill[1] else "#FFFFFF"
+            pal <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
+            ggtheme_obj <- if (is.null(ggtheme)) {
+                ggplot2::theme_bw(base_size = 12)
+            } else if (is.list(ggtheme) && !inherits(ggtheme, "theme")) {
+                ggtheme[[1]]
+            } else {
+                ggtheme
+            }
+            list(fg = fg, bg = bg, pal = pal, ggtheme_obj = ggtheme_obj)
+        },
+
+        .plotQQ = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state) || is.null(state$lpvals) || length(state$lpvals) == 0) return(FALSE)
-            
+
+            tinfo <- private$.getSnpThemeInfo(theme, ggtheme)
+            line_col <- jmvcore::colorPalette(1L, pal = tinfo$pal, type = "fill")[1]
+            op <- graphics::par(
+                col = tinfo$fg,
+                col.axis = tinfo$fg,
+                col.lab = tinfo$fg,
+                col.main = tinfo$fg,
+                fg = tinfo$fg
+            )
+            on.exit(graphics::par(op), add = TRUE)
+
             lpvals <- state$lpvals
             lepvals <- state$lepvals
             mm <- state$mm
-            
+
             plot(
-                lpvals, lpvals, 
-                xlab = .("Expected p-value (-log10)"), 
-                ylab = .("Observed p-value (-log10)"), 
-                xlim = c(0, mm), 
-                ylim = c(0, mm), 
-                main = .("Q-Q plot for HWE"), 
-                type = "n"
+                lpvals, lpvals,
+                xlab = .("Expected p-value (-log10)"),
+                ylab = .("Observed p-value (-log10)"),
+                xlim = c(0, mm),
+                ylim = c(0, mm),
+                main = .("Q-Q plot for HWE"),
+                type = "n",
+                col.main = tinfo$fg,
+                col.lab = tinfo$fg,
+                col.axis = tinfo$fg
             )
-            
+
             if (!is.null(lepvals) && is.matrix(lepvals)) {
+                env_col <- grDevices::adjustcolor(tinfo$fg, alpha.f = 0.35)
                 for (i in 1:ncol(lepvals)) {
-                    points(sort(lepvals[, i]), sort(lpvals), type = "l", col = "grey")
+                    points(sort(lepvals[, i]), sort(lpvals), type = "l", col = env_col)
                 }
             }
-            abline(0, 1, col = "green", lwd = 2)
-            
+            abline(0, 1, col = line_col, lwd = 2)
+
             TRUE
         },
-        
-        .plotBar = function(image, ...) {
+
+        .plotBar = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state) || is.null(state$plot_df) || nrow(state$plot_df) == 0) return(FALSE)
-            
+
+            tinfo <- private$.getSnpThemeInfo(theme, ggtheme)
+            pal_cols <- jmvcore::colorPalette(2L, pal = tinfo$pal, type = "fill")
+
             plot_df <- state$plot_df
             has_multi_groups <- isTRUE(state$has_multi_groups)
             obs_label <- if (!is.null(state$obs_label)) state$obs_label else .("Observed")
             exp_label <- if (!is.null(state$exp_label)) state$exp_label else .("Expected")
-            
-            fill_colors <- setNames(c("#2B5C8F", "#D95F02"), c(obs_label, exp_label))
-            
+
+            fill_colors <- stats::setNames(pal_cols, c(obs_label, exp_label))
+
             p <- ggplot2::ggplot(plot_df, ggplot2::aes(x = Genotype, y = Count, fill = Type)) +
-                ggplot2::geom_bar(stat = "identity", position = "dodge", color = "black", linewidth = 0.2) +
+                ggplot2::geom_bar(stat = "identity", position = "dodge", color = tinfo$fg, linewidth = 0.2) +
                 ggplot2::scale_fill_manual(values = fill_colors) +
-                ggplot2::theme_minimal(base_size = 12) +
-                ggplot2::theme(panel.grid.major.x = ggplot2::element_blank(),
-                      legend.position = "bottom",
-                      legend.text = ggplot2::element_text(size = 12),
-                      legend.title = ggplot2::element_text(size = 12)) +
+                tinfo$ggtheme_obj +
+                ggplot2::theme(
+                    panel.grid.major.x = ggplot2::element_blank(),
+                    legend.position = "bottom",
+                    legend.text = ggplot2::element_text(size = 12),
+                    legend.title = ggplot2::element_text(size = 12)
+                ) +
                 ggplot2::labs(x = .("Genotype"), y = .("Count"), fill = .("Type"))
-                
+
             if (has_multi_groups) {
                 p <- p + ggplot2::facet_grid(Group ~ Marker, scales = "free_x")
             } else {
                 p <- p + ggplot2::facet_wrap(~ Marker, scales = "free_x")
             }
-            
+
             print(p)
             TRUE
         },
-        
-        .plotForest = function(image, ...) {
+
+        .plotForest = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state) || is.null(state$plot_df) || nrow(state$plot_df) == 0) return(FALSE)
-            
+
+            tinfo <- private$.getSnpThemeInfo(theme, ggtheme)
+            pal_cols <- jmvcore::colorPalette(2L, pal = tinfo$pal, type = "fill")
+            ci_col <- pal_cols[1]
+            pt_col <- pal_cols[2]
+            ref_col <- ggplot2::alpha(tinfo$fg, 0.5)
+
             plot_df <- state$plot_df
             is_continuous <- isTRUE(state$is_continuous)
-            
+
             if (is_continuous) {
                 p <- ggplot2::ggplot(plot_df, ggplot2::aes(x = OR, y = Marker)) +
-                    ggplot2::geom_vline(xintercept = 0.0, linetype = "dashed", color = "gray50") +
-                    ggplot2::geom_errorbar(ggplot2::aes(xmin = Lower, xmax = Upper), width = 0.2, linewidth = 0.8, color = "#2B5C8F") +
-                    ggplot2::geom_point(size = 3.5, color = "#D95F02") +
-                    ggplot2::theme_minimal(base_size = 12) +
+                    ggplot2::geom_vline(xintercept = 0.0, linetype = "dashed", color = ref_col) +
+                    ggplot2::geom_errorbar(ggplot2::aes(xmin = Lower, xmax = Upper), width = 0.2, linewidth = 0.8, color = ci_col) +
+                    ggplot2::geom_point(size = 3.5, color = pt_col) +
+                    tinfo$ggtheme_obj +
                     ggplot2::labs(x = .("Effect size (Beta)"), y = .("Marker"))
             } else {
                 if (isTRUE(state$trunc)) {
                     min_or <- min(plot_df$OR, na.rm = TRUE)
                     max_or <- max(plot_df$OR, na.rm = TRUE)
-                    
+
                     lower_limit <- 10^(floor(log10(min(0.2, min_or))))
                     upper_limit <- 10^(ceiling(log10(max(5, max_or))))
-                    
+
                     df_normal <- plot_df[!is.na(plot_df$Lower) & !is.na(plot_df$Upper) & plot_df$Lower >= lower_limit & plot_df$Upper <= upper_limit, ]
                     df_left_trunc <- plot_df[!is.na(plot_df$Lower) & !is.na(plot_df$Upper) & plot_df$Lower < lower_limit & plot_df$Upper <= upper_limit, ]
                     df_right_trunc <- plot_df[!is.na(plot_df$Lower) & !is.na(plot_df$Upper) & plot_df$Lower >= lower_limit & plot_df$Upper > upper_limit, ]
                     df_both_trunc <- plot_df[!is.na(plot_df$Lower) & !is.na(plot_df$Upper) & plot_df$Lower < lower_limit & plot_df$Upper > upper_limit, ]
-                    
+
                     p <- ggplot2::ggplot(plot_df, ggplot2::aes(x = OR, y = Marker)) +
-                        ggplot2::geom_vline(xintercept = 1.0, linetype = "dashed", color = "gray50")
-                    
+                        ggplot2::geom_vline(xintercept = 1.0, linetype = "dashed", color = ref_col)
+
                     if (nrow(df_normal) > 0) {
-                        p <- p + ggplot2::geom_errorbar(data = df_normal, ggplot2::aes(xmin = Lower, xmax = Upper), width = 0.2, linewidth = 0.8, color = "#2B5C8F")
+                        p <- p + ggplot2::geom_errorbar(data = df_normal, ggplot2::aes(xmin = Lower, xmax = Upper), width = 0.2, linewidth = 0.8, color = ci_col)
                     }
-                    
+
                     if (nrow(df_left_trunc) > 0) {
                         p <- p + ggplot2::geom_segment(data = df_left_trunc, ggplot2::aes(x = Upper, xend = lower_limit, y = Marker, yend = Marker),
-                                              arrow = ggplot2::arrow(length = ggplot2::unit(0.1, "inches"), type = "closed", ends = "last"), linewidth = 0.8, color = "#2B5C8F") +
-                                 ggplot2::geom_errorbar(data = df_left_trunc, ggplot2::aes(xmin = Upper, xmax = Upper), width = 0.2, linewidth = 0.8, color = "#2B5C8F")
+                                              arrow = ggplot2::arrow(length = ggplot2::unit(0.1, "inches"), type = "closed", ends = "last"), linewidth = 0.8, color = ci_col) +
+                                 ggplot2::geom_errorbar(data = df_left_trunc, ggplot2::aes(xmin = Upper, xmax = Upper), width = 0.2, linewidth = 0.8, color = ci_col)
                     }
-                    
+
                     if (nrow(df_right_trunc) > 0) {
                         p <- p + ggplot2::geom_segment(data = df_right_trunc, ggplot2::aes(x = Lower, xend = upper_limit, y = Marker, yend = Marker),
-                                              arrow = ggplot2::arrow(length = ggplot2::unit(0.1, "inches"), type = "closed", ends = "last"), linewidth = 0.8, color = "#2B5C8F") +
-                                 ggplot2::geom_errorbar(data = df_right_trunc, ggplot2::aes(xmin = Lower, xmax = Lower), width = 0.2, linewidth = 0.8, color = "#2B5C8F")
+                                              arrow = ggplot2::arrow(length = ggplot2::unit(0.1, "inches"), type = "closed", ends = "last"), linewidth = 0.8, color = ci_col) +
+                                 ggplot2::geom_errorbar(data = df_right_trunc, ggplot2::aes(xmin = Lower, xmax = Lower), width = 0.2, linewidth = 0.8, color = ci_col)
                     }
-                    
+
                     if (nrow(df_both_trunc) > 0) {
                         p <- p + ggplot2::geom_segment(data = df_both_trunc, ggplot2::aes(x = lower_limit, xend = upper_limit, y = Marker, yend = Marker),
-                                              arrow = ggplot2::arrow(length = ggplot2::unit(0.1, "inches"), type = "closed", ends = "both"), linewidth = 0.8, color = "#2B5C8F")
+                                              arrow = ggplot2::arrow(length = ggplot2::unit(0.1, "inches"), type = "closed", ends = "both"), linewidth = 0.8, color = ci_col)
                     }
-                    
-                    p <- p + ggplot2::geom_point(size = 3.5, color = "#D95F02") +
+
+                    p <- p + ggplot2::geom_point(size = 3.5, color = pt_col) +
                         ggplot2::scale_x_log10(limits = c(lower_limit, upper_limit), labels = function(x) sapply(x, function(val) if (is.na(val)) "" else format(val, scientific = FALSE, trim = TRUE))) +
-                        ggplot2::theme_minimal(base_size = 12) +
+                        tinfo$ggtheme_obj +
                         ggplot2::labs(x = .("Odds Ratio (log scale)"), y = .("Marker"))
                 } else {
                     p <- ggplot2::ggplot(plot_df, ggplot2::aes(x = OR, y = Marker)) +
-                        ggplot2::geom_vline(xintercept = 1.0, linetype = "dashed", color = "gray50") +
-                        ggplot2::geom_errorbar(ggplot2::aes(xmin = Lower, xmax = Upper), width = 0.2, linewidth = 0.8, color = "#2B5C8F") +
-                        ggplot2::geom_point(size = 3.5, color = "#D95F02") +
+                        ggplot2::geom_vline(xintercept = 1.0, linetype = "dashed", color = ref_col) +
+                        ggplot2::geom_errorbar(ggplot2::aes(xmin = Lower, xmax = Upper), width = 0.2, linewidth = 0.8, color = ci_col) +
+                        ggplot2::geom_point(size = 3.5, color = pt_col) +
                         ggplot2::scale_x_log10(labels = function(x) sapply(x, function(val) if (is.na(val)) "" else format(val, scientific = FALSE, trim = TRUE))) +
-                        ggplot2::theme_minimal(base_size = 12) +
+                        tinfo$ggtheme_obj +
                         ggplot2::labs(x = .("Odds Ratio (log scale)"), y = .("Marker"))
                 }
             }
-                
+
             if (state$geneticModel == "all") {
                 p <- p + ggplot2::facet_wrap(~ Model, ncol = 2)
             } else {
@@ -2584,28 +2664,33 @@ mSNPClass <- R6::R6Class(
                                       "log-additive" = .("Log-additive"))
                 p <- p + ggplot2::labs(title = jmvcore::format(.("Genetic model: {model}"), model = model_title))
             }
-            
+
             print(p)
             TRUE
         },
-        
-        .plotMDRHeatmap = function(image, ...) {
+
+        .plotMDRHeatmap = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state) || is.null(state$plot_df) || nrow(state$plot_df) == 0) return(FALSE)
-            
+
+            tinfo <- private$.getSnpThemeInfo(theme, ggtheme)
+            pal_cols <- jmvcore::colorPalette(2L, pal = tinfo$pal, type = "fill")
+
             plot_df <- state$plot_df
             comb_snps <- state$comb_snps
             geno1 <- state$geno1
             geno2 <- state$geno2
-            
+
             p <- ggplot2::ggplot(plot_df, ggplot2::aes(x = SNP1, y = SNP2, fill = Risk)) +
-                ggplot2::geom_tile(color = "black", linewidth = 0.5) +
-                ggplot2::geom_text(ggplot2::aes(label = Label), size = 4.5, color = "black", fontface = "bold") +
+                ggplot2::geom_tile(color = tinfo$bg, linewidth = 0.5) +
+                ggplot2::geom_text(ggplot2::aes(label = Label), size = 4.5, color = tinfo$fg, fontface = "bold") +
                 ggplot2::scale_x_discrete(labels = c("AA" = geno1[1], "AB" = geno1[2], "BB" = geno1[3])) +
                 ggplot2::scale_y_discrete(labels = c("AA" = geno2[1], "AB" = geno2[2], "BB" = geno2[3])) +
-                ggplot2::scale_fill_manual(values = c("High" = "#FF8C8C", "Low" = "#8CCEFF"),
-                                  labels = c("High" = .("High Risk"), "Low" = .("Low Risk"))) +
-                ggplot2::theme_minimal(base_size = 12) +
+                ggplot2::scale_fill_manual(
+                    values = c("Low" = pal_cols[1], "High" = pal_cols[2]),
+                    labels = c("High" = .("High Risk"), "Low" = .("Low Risk"))
+                ) +
+                tinfo$ggtheme_obj +
                 ggplot2::theme(
                     legend.position = "bottom",
                     legend.text = ggplot2::element_text(size = 12),
@@ -2616,102 +2701,117 @@ mSNPClass <- R6::R6Class(
                     axis.text.y = ggplot2::element_text(size = 12, face = "bold")
                 ) +
                 ggplot2::labs(x = comb_snps[1], y = comb_snps[2], fill = .("Risk Class"))
-                
+
             print(p)
             TRUE
         },
-        
-        .plotMDRBar = function(image, ...) {
+
+        .plotMDRBar = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state) || is.null(state$plot_df) || nrow(state$plot_df) == 0) return(FALSE)
-            
+
+            tinfo <- private$.getSnpThemeInfo(theme, ggtheme)
+            pal_cols <- jmvcore::colorPalette(2L, pal = tinfo$pal, type = "fill")
+
             plot_df <- state$plot_df
             max_order <- if (!is.null(state$max_order)) state$max_order else 2
             train_lbl <- if (!is.null(state$train_lbl)) state$train_lbl else .("Training")
             test_lbl <- if (!is.null(state$test_lbl)) state$test_lbl else .("Testing")
-            
+
             plot_width <- max(300, 200 + max_order * 100)
             image$setSize(width = plot_width, height = 450)
-            
-            fill_colors <- setNames(c("#2B5C8F", "#D95F02"), c(train_lbl, test_lbl))
-            
+
+            fill_colors <- stats::setNames(pal_cols, c(train_lbl, test_lbl))
+
             p <- ggplot2::ggplot(plot_df, ggplot2::aes(x = Order, y = BA, fill = Type)) +
-                ggplot2::geom_bar(stat = "identity", position = "dodge", color = "black", linewidth = 0.2) +
+                ggplot2::geom_bar(stat = "identity", position = "dodge", color = tinfo$fg, linewidth = 0.2) +
                 ggplot2::scale_fill_manual(values = fill_colors) +
                 ggplot2::coord_cartesian(ylim = c(0.4, 1.0)) +
-                ggplot2::theme_minimal(base_size = 12) +
-                ggplot2::theme(legend.position = "bottom",
-                      legend.text = ggplot2::element_text(size = 12),
-                      legend.title = ggplot2::element_text(size = 12),
-                      axis.title.x = ggplot2::element_text(size = 14, face = "bold"),
-                      axis.title.y = ggplot2::element_text(size = 14, face = "bold"),
-                      axis.text.x = ggplot2::element_text(size = 12, face = "bold"),
-                      axis.text.y = ggplot2::element_text(size = 12, face = "bold")) +
+                tinfo$ggtheme_obj +
+                ggplot2::theme(
+                    legend.position = "bottom",
+                    legend.text = ggplot2::element_text(size = 12),
+                    legend.title = ggplot2::element_text(size = 12),
+                    axis.title.x = ggplot2::element_text(size = 14, face = "bold"),
+                    axis.title.y = ggplot2::element_text(size = 14, face = "bold"),
+                    axis.text.x = ggplot2::element_text(size = 12, face = "bold"),
+                    axis.text.y = ggplot2::element_text(size = 12, face = "bold")
+                ) +
                 ggplot2::labs(x = .("Interaction Order"), y = .("Balanced Accuracy (BA)"), fill = NULL)
-                
+
             print(p)
             TRUE
         },
-        
-        .plotLDHeatmap = function(image, ...) {
+
+        .plotLDHeatmap = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state) || is.null(state$ld_df) || nrow(state$ld_df) == 0) return(FALSE)
-            
+
+            tinfo <- private$.getSnpThemeInfo(theme, ggtheme)
+            high_col <- jmvcore::colorPalette(1L, pal = tinfo$pal, type = "fill")[1]
+
             ld_df <- state$ld_df
             metric_title <- state$metric_title
             n_markers <- state$n_markers
             font_size <- if (n_markers <= 10) 5 else if (n_markers <= 20) 4 else 3
-            
+
             p <- ggplot2::ggplot(ld_df, ggplot2::aes(x = Marker1, y = Marker2, fill = Value)) +
-                ggplot2::geom_tile(color = "gray80", linewidth = 0.5)
-                
+                ggplot2::geom_tile(color = tinfo$bg, linewidth = 0.5)
+
             if (n_markers <= 25) {
-                p <- p + ggplot2::geom_text(ggplot2::aes(label = round(Value * 100)), color = "black", size = font_size, fontface = "bold")
+                p <- p + ggplot2::geom_text(ggplot2::aes(label = round(Value * 100)), color = tinfo$fg, size = font_size, fontface = "bold")
             }
-            
-            p <- p + ggplot2::scale_fill_gradient(low = "#FFFFFF", high = "#E41A1C", limits = c(0, 1), breaks = seq(0, 1, 0.2)) +
-                ggplot2::theme_minimal(base_size = 12) +
-                ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 45, hjust = 1, size = 11),
-                      axis.text.y = ggplot2::element_text(size = 11),
-                      panel.grid = ggplot2::element_blank(),
-                      legend.text = ggplot2::element_text(size = 11),
-                      legend.title = ggplot2::element_text(size = 12)) +
+
+            p <- p + ggplot2::scale_fill_gradient(low = tinfo$bg, high = high_col, limits = c(0, 1), breaks = seq(0, 1, 0.2)) +
+                tinfo$ggtheme_obj +
+                ggplot2::theme(
+                    axis.text.x = ggplot2::element_text(angle = 45, hjust = 1, size = 11),
+                    axis.text.y = ggplot2::element_text(size = 11),
+                    panel.grid = ggplot2::element_blank(),
+                    legend.text = ggplot2::element_text(size = 11),
+                    legend.title = ggplot2::element_text(size = 12)
+                ) +
                 ggplot2::labs(x = "", y = "", fill = metric_title)
-                
+
             print(p)
             TRUE
         },
-        
-        .plotManhattan = function(image, ...) {
+
+        .plotManhattan = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state) || is.null(state$plot_df) || nrow(state$plot_df) == 0) return(FALSE)
-            
+
+            tinfo <- private$.getSnpThemeInfo(theme, ggtheme)
+            pal_cols <- jmvcore::colorPalette(5L, pal = tinfo$pal, type = "fill")[c(1L, 3L, 5L)]
+
             plot_df <- state$plot_df
             bonf_p <- state$bonf_p
             alpha_val <- if (!is.null(state$alpha)) state$alpha else 0.05
             vars <- state$vars
             plot_df$Marker <- factor(plot_df$Marker, levels = vars)
-            
+
             nom_label <- .("Nominal (α)")
             bonf_label <- .("Bonferroni")
             threshold_df <- data.frame(
                 Threshold = factor(c(nom_label, bonf_label), levels = c(nom_label, bonf_label)),
                 y = c(-log10(alpha_val), -log10(bonf_p))
             )
-            
+
             p <- ggplot2::ggplot(plot_df, ggplot2::aes(x = Marker, y = LogP)) +
-                ggplot2::geom_bar(stat = "identity", fill = "#2B5C8F", width = 0.5, color = "black", linewidth = 0.2) +
+                ggplot2::geom_bar(stat = "identity", fill = pal_cols[1], width = 0.5, color = tinfo$fg, linewidth = 0.2) +
                 ggplot2::geom_hline(data = threshold_df, ggplot2::aes(yintercept = y, color = Threshold, linetype = Threshold), linewidth = 0.8) +
-                ggplot2::scale_color_manual(name = .("Threshold"), values = stats::setNames(c("#1976D2", "#D32F2F"), c(nom_label, bonf_label))) +
+                ggplot2::scale_color_manual(name = .("Threshold"), values = stats::setNames(c(pal_cols[2], pal_cols[3]), c(nom_label, bonf_label))) +
                 ggplot2::scale_linetype_manual(name = .("Threshold"), values = stats::setNames(c("dashed", "dotted"), c(nom_label, bonf_label))) +
-                ggplot2::theme_minimal(base_size = 12) +
-                ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 45, hjust = 1, size = 11, face = "bold"),
-                      axis.text.y = ggplot2::element_text(size = 11),
-                      axis.title.x = ggplot2::element_text(size = 12, face = "bold"),
-                      axis.title.y = ggplot2::element_text(size = 12, face = "bold"),
-                      legend.position = "bottom") +
+                tinfo$ggtheme_obj +
+                ggplot2::theme(
+                    axis.text.x = ggplot2::element_text(angle = 45, hjust = 1, size = 11, face = "bold"),
+                    axis.text.y = ggplot2::element_text(size = 11),
+                    axis.title.x = ggplot2::element_text(size = 12, face = "bold"),
+                    axis.title.y = ggplot2::element_text(size = 12, face = "bold"),
+                    legend.position = "bottom"
+                ) +
                 ggplot2::labs(x = .("Marker"), y = .("-log10(p-value)"))
-            
+
             print(p)
             TRUE
         },

@@ -79,7 +79,7 @@ children:
             height: small
 
   - type: CollapseBox
-    label: Kaplan–Meier Curves & Estimation
+    label: Kaplan-Meier Curves & Estimation
     collapsed: false
     stretchFactor: 1
     children:

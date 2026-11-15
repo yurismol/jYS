@@ -300,7 +300,7 @@ test_that("mSTAB works", {
     expect_s3_class(res_both, "mSTABResults")
     st_both <- res_both$shelfTable$asDF
     expect_true(nrow(st_both) >= 4)
-    ov_both <- st_both[grepl("OVERALL", st_both$batch), ]
+    ov_both <- st_both[grepl("Overall", st_both$batch), ]
     expect_true(nrow(ov_both) == 1 && !is.na(ov_both$ichShelf))
 
     # 9. Infinite Shelf Life / Flat Degradation (no crossing within 240 months, no 999 sentinel)
@@ -321,7 +321,7 @@ test_that("mSTAB works", {
     )
     expect_s3_class(res_flat, "mSTABResults")
     st_flat <- res_flat$shelfTable$asDF
-    ov_flat <- st_flat[grepl("OVERALL", st_flat$batch), ]
+    ov_flat <- st_flat[grepl("Overall", st_flat$batch), ]
     expect_true(nrow(ov_flat) == 1)
     expect_true(is.na(ov_flat$statShelf))
     expect_false(any(st_flat == 999, na.rm = TRUE))
@@ -453,8 +453,8 @@ test_that("mSTAB works", {
     )
     expect_s3_class(res_m3, "mSTABResults")
     st_m3 <- res_m3$shelfTable$asDF
-    expect_true(all(st_m3$limiting[st_m3$batch != "<b>OVERALL / PROPOSED</b>"] == "Common line"))
-    ov_m3 <- st_m3[grepl("OVERALL", st_m3$batch), ]
+    expect_true(all(st_m3$limiting[st_m3$batch != "<b>Overall / Proposed</b>"] == "Common line"))
+    ov_m3 <- st_m3[grepl("Overall", st_m3$batch), ]
     expect_true(grepl("Common line", ov_m3$limiting) || grepl("extrapolation limit", ov_m3$limiting))
 
     # 16. Step 3: Data integrity checks & input mistake prevention notices
@@ -607,13 +607,13 @@ test_that("mSTAB works", {
     expect_true(any(grepl("100 mg | 60 count", combo_df$combo, fixed = TRUE)))
     expect_true(any(grepl("200 mg | 30 count", combo_df$combo, fixed = TRUE)))
     expect_true(any(grepl("200 mg | 60 count", combo_df$combo, fixed = TRUE)))
-    expect_true(any(grepl("OVERALL PRODUCT", combo_df$combo, fixed = TRUE)))
+    expect_true(any(grepl("Overall Product", combo_df$combo, fixed = TRUE)))
 
     lim_row <- combo_df[grepl("200 mg | 60 count", combo_df$combo, fixed = TRUE), ]
     expect_true(grepl("Limiting combination", lim_row$limiting))
     expect_true(lim_row$ichShelf < 30)
 
-    overall_row <- combo_df[grepl("OVERALL PRODUCT", combo_df$combo, fixed = TRUE), ]
+    overall_row <- combo_df[grepl("Overall Product", combo_df$combo, fixed = TRUE), ]
     expect_true(grepl("Governing Minimum", overall_row$limiting))
     expect_equal(overall_row$ichShelf, lim_row$ichShelf)
 
@@ -677,5 +677,335 @@ test_that("mSTAB works", {
         littleChange = TRUE
     )
     expect_s3_class(res_lc_notice, "mSTABResults")
+
+    # 17.7 Little change interaction with accelResult at room temperature
+    res_lc_accel_change <- mSTAB_fn(
+        data = df,
+        dep = "Assay",
+        time = "Month",
+        batch = "Batch",
+        specType = "lower",
+        lsl = 90.0,
+        storageCond = "room",
+        accelResult = "change_observed",
+        intermedResult = "change_observed",
+        littleChange = TRUE,
+        showRegTable = TRUE
+    )
+    expect_s3_class(res_lc_accel_change, "mSTABResults")
+    reg_df <- as.data.frame(res_lc_accel_change$regTable)
+    shelf_ceiling_row <- reg_df[grepl("Extrapolation Ceiling", reg_df$param), ]
+    expect_true(any(grepl("Y \\(no extrapolation\\)", shelf_ceiling_row$value)))
+
+    # 17.8 Single batch with factors raises informative error
+    df_single_batch <- df[df$Batch == "1", ]
+    df_single_batch$Package <- rep(c("Bottle", "Blister"), length.out = nrow(df_single_batch))
+    expect_error(
+        mSTAB_fn(
+            data = df_single_batch,
+            dep = "Assay",
+            time = "Month",
+            batch = "Batch",
+            factors = "Package",
+            specType = "lower",
+            lsl = 90.0
+        ),
+        "Multifactor stability analysis requires at least two batches"
+    )
 })
+
+test_that("mSTAB Direction 4.3: dark theme compatibility, non-gray jmv accents, and zero scale warnings across plots", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R", "jYS/R"), pattern = "^mstab\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    set.seed(42)
+    t_pts <- c(0, 3, 6, 9, 12, 18, 24)
+    df_s <- do.call(rbind, lapply(c("B1", "B2", "B3"), function(b) {
+        sh <- ifelse(b == "B1", 0, ifelse(b == "B2", -0.5, 0.3))
+        data.frame(
+            Time = t_pts,
+            Batch = factor(b),
+            Assay = 100 + sh - 0.35 * t_pts + rnorm(length(t_pts), 0, 0.25),
+            Impurity = 0.2 + 0.04 * t_pts + rnorm(length(t_pts), 0, 0.02)
+        )
+    }))
+
+    an <- mSTABClass$new(
+        options = mSTABOptions$new(
+            dep = "Assay", dep2 = "Impurity", time = "Time", batch = "Batch",
+            specType = "lower", lsl = 90, specType2 = "upper", usl2 = 2.0,
+            showStabPlot = TRUE, showShelfPlot = TRUE, showFacetPlot = TRUE, showBatchPlots = TRUE,
+            showRatePlot = TRUE, showPredPlot = TRUE, showDiagPlot = TRUE,
+            showMultiShelfPlot = TRUE, showArrh = TRUE, showArrhPlot = TRUE, showArrhTrajPlot = TRUE,
+            arrhTempAcc = 40, arrhTempLong = 25, arrhRhAcc = 75, arrhRhLong = 60, arrhEa = 83
+        ),
+        data = df_s
+    )
+    an$run()
+    priv <- an$.__enclos_env__$private
+
+    jmv_theme <- list(color = c("#333333", "#6B9DE8"), fill = c("#FFFFFF", "#A6C4F1"), palette = "jmv", bw = FALSE)
+    vivid_cols <- priv$.getPaletteColors(4L, jmv_theme, skip_neutral = TRUE)
+    raw_cols <- priv$.getPaletteColors(4L, jmv_theme, skip_neutral = FALSE)
+    expect_equal(length(vivid_cols), 4L)
+    expect_false("#C5C5C5" %in% toupper(vivid_cols))
+    expect_identical(toupper(raw_cols[2]), "#C5C5C5")
+
+    gg_def <- suppressWarnings(jmvcore:::getGGTheme("default", 1, "spss"))
+    dark_theme <- list(color = c("#FFFFFF", "#79A6EA"), fill = c("#1E1E1E", "#A6C4F1"), palette = "spss", bw = FALSE)
+    bad_pat <- "Scale for|already present|Replacing|deprecated|legend\\.position"
+
+    render_specs <- list(
+        list(fn = ".stabPlot", img = an$results$stabPlot),
+        list(fn = ".shelfPlot", img = an$results$shelfPlot),
+        list(fn = ".facetPlot", img = an$results$facetPlot),
+        list(fn = ".batchPlot", img = an$results$batchPlots$items[[1]]),
+        list(fn = ".ratePlot", img = an$results$ratePlot),
+        list(fn = ".predPlot", img = an$results$predPlot),
+        list(fn = ".diagPlot", img = an$results$diagPlot),
+        list(fn = ".multiShelfPlot", img = an$results$multiShelfPlot),
+        list(fn = ".arrhPlot", img = an$results$arrhPlot),
+        list(fn = ".arrhTrajPlot", img = an$results$arrhTrajPlot)
+    )
+    for (sp in render_specs) {
+        tmp_pdf <- tempfile(fileext = ".pdf")
+        grDevices::pdf(tmp_pdf, width = 6, height = 4)
+        msgs <- character()
+        ok <- tryCatch(
+            withCallingHandlers(
+                priv[[sp$fn]](sp$img, gg_def, dark_theme),
+                warning = function(w) { msgs <<- c(msgs, conditionMessage(w)); invokeRestart("muffleWarning") },
+                message = function(m) { msgs <<- c(msgs, conditionMessage(m)); invokeRestart("muffleMessage") }
+            ),
+            finally = {
+                if (grDevices::dev.cur() > 1L) grDevices::dev.off()
+                unlink(tmp_pdf)
+            }
+        )
+        expect_true(isTRUE(ok), info = sp$fn)
+        expect_false(any(grepl(bad_pat, msgs, ignore.case = TRUE)), info = paste(sp$fn, paste(msgs, collapse = " | ")))
+    }
+})
+
+test_that("mSTAB Direction 4.4 i18n format templates translate cleanly in EN and RU", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R"), pattern = "^mstab\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    en_path <- list.files(c("inst/i18n", "../inst/i18n", "../../inst/i18n", "jYS/inst/i18n"), pattern = "^en\\.json$", full.names = TRUE)
+    ru_path <- list.files(c("inst/i18n", "../inst/i18n", "../../inst/i18n", "jYS/inst/i18n"), pattern = "^ru\\.json$", full.names = TRUE)
+    expect_true(length(en_path) >= 1 && length(ru_path) >= 1)
+
+    tr_en <- jmvcore:::Translator$new(jsonlite::read_json(en_path[1]))
+    tr_ru <- jmvcore:::Translator$new(jsonlite::read_json(ru_path[1]))
+
+    keys_44 <- c(
+        "{var} (months)",
+        "{val} months",
+        "{val} months ({rule})",
+        "> 240 months (no degradation)",
+        "{val} months – {verdict}",
+        "<b>Proposed Shelf Life Assessment:</b> {verdict}",
+        "LS = Lower Specification",
+        "US = Upper Specification",
+        "Adopted: {model}  |  Permitted Shelf Life: {val} months",
+        "Adopted: {model}",
+        "Stability Profile & Shelf Life Estimation (ICH Q1E)",
+        "> {val} months",
+        "[Undetermined]",
+        "Permitted Shelf Life: {val} months  |  {lim}",
+        "Shelf Life Comparison & Extrapolation Horizon (ICH Q1E)",
+        "Individual Batch Stability Trajectories (ICH Q1E)",
+        "Equation for fitted line: {eq}",
+        "Slopes ANCOVA Test: F = {f}, p {p} ({status})",
+        "Degradation Rates / Slopes Comparison ({pct}% CI)",
+        "Rate of Change ({dep} / {time})",
+        "Prediction Intervals & Shelf-Life Release Limits (SRL) (ICH Q1E)",
+        "\u221a|Standardized Residuals|",
+        "Batch {batch}",
+        "{attr} (Batch {batch})",
+        "Limiting CQA: {attr} (Batch {batch})",
+        "Limiting CQA: {attr}",
+        "{assessment} [In use]",
+        "Activation Energy (Ea): {ea} kJ/mol",
+        "Baseline rate ({temp}°C): {rate} / month",
+        "1000 / T (1/K)  [Inverse Absolute Temperature]",
+        "ln(k)  [Log Degradation Rate]",
+        "Predicted via Arrhenius kinetics for attribute: '{attr}'  |  Ea = {ea} kJ/mol"
+    )
+    for (k in keys_44) {
+        ru_val <- tr_ru$translate(k)
+        expect_false(identical(ru_val, k), info = k)
+        expect_false(grepl("\u2014", ru_val, fixed = TRUE), info = k)
+        expect_identical(tr_en$translate(k), k)
+    }
+
+    set.seed(123)
+    t_pts <- c(0, 3, 6, 9, 12, 18, 24)
+    df_s <- do.call(rbind, lapply(c("B1", "B2", "B3"), function(b) {
+        data.frame(
+            Time = t_pts,
+            Batch = factor(b),
+            Assay = 100 - 0.30 * t_pts + rnorm(length(t_pts), 0, 0.2),
+            Impurity = 0.2 + 0.03 * t_pts + rnorm(length(t_pts), 0, 0.015)
+        )
+    }))
+    an <- mSTABClass$new(
+        options = mSTABOptions$new(
+            dep = "Assay", dep2 = "Impurity", time = "Time", batch = "Batch",
+            specType = "lower", lsl = 90, specType2 = "upper", usl2 = 2.0,
+            proposedShelfLife = 24,
+            showRegTable = TRUE, showArrh = TRUE
+        ),
+        data = df_s
+    )
+    an$run()
+    expect_identical(an$results$multiBatchTable$getColumn("attr1")$title, "Assay (months)")
+    reg_df <- an$results$regTable$asDF
+    expect_true(any(grepl("24 months", reg_df$value)))
+    expect_true(any(grepl("24 months – ", reg_df$value)))
+    expect_true(grepl("^<b>Proposed Shelf Life Assessment:</b>", an$results$shelfTable$notes[["proposed_eval_note"]]$note))
+})
+
+test_that("mSTAB Direction 4.5: typed diagTable df/df2, p < 0.0001 formatting, and 1-decimal shelf-life labels", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R", "jYS/R"), pattern = "^mstab\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    set.seed(2026)
+    t_pts <- c(0, 3, 6, 9, 12, 18, 24)
+    slopes <- c(B1 = -0.50, B2 = -0.25, B3 = -0.80)
+    # Non-normal/heteroscedastic tiny noise + divergent slopes so ANCOVA & diagnostic p < 0.0001
+    df_ext <- do.call(rbind, lapply(names(slopes), function(b) {
+        err <- c(0.01, -0.01, 0.01, -0.01, 0.01, -0.01, 0.01) * ifelse(t_pts > 12, 8, 1)
+        data.frame(
+            Time = t_pts,
+            Batch = factor(b),
+            Assay = 100 + slopes[[b]] * t_pts + err
+        )
+    }))
+
+    an <- mSTABClass$new(
+        options = mSTABOptions$new(
+            dep = "Assay", time = "Time", batch = "Batch",
+            specType = "lower", lsl = 90,
+            showStabPlot = TRUE, showBatchPlots = TRUE, showRatePlot = TRUE
+        ),
+        data = df_ext
+    )
+    an$run()
+    priv <- an$.__enclos_env__$private
+
+    # 1. Typed integer columns df and df2 in diagTable
+    diag_df <- an$results$diagTable$asDF
+    expect_true(all(c("df", "df2") %in% names(diag_df)))
+    expect_true(is.integer(diag_df$df))
+    expect_true(is.integer(diag_df$df2))
+    expect_true(any(!is.na(diag_df$df)))
+    expect_true(any(!is.na(diag_df$df2)))
+
+    # 2. .formatPText contract: < 0.0001 vs = 4dp
+    expect_identical(priv$.formatPText(0), "< 0.0001")
+    expect_identical(priv$.formatPText(1e-7), "< 0.0001")
+    expect_identical(priv$.formatPText(0.0234), "= 0.0234")
+
+    # 3. Render .ratePlot, .stabPlot, .batchPlot and verify ggplot labels cleanly
+    gg_def <- suppressWarnings(jmvcore:::getGGTheme("default", 1, "spss"))
+    light_theme <- list(color = c("#333333", "#6B9DE8"), fill = c("#FFFFFF", "#A6C4F1"), palette = "spss", bw = FALSE)
+    extract_labels <- function(p) {
+        unlist(lapply(p$layers, function(ly) {
+            lbls <- character()
+            if (!is.null(ly$aes_params$label)) lbls <- c(lbls, as.character(ly$aes_params$label))
+            if (!is.null(ly$data) && "label" %in% names(ly$data)) lbls <- c(lbls, as.character(ly$data$label))
+            lbls
+        }))
+    }
+
+    tmp_pdf <- tempfile(fileext = ".pdf")
+    on.exit(unlink(tmp_pdf), add = TRUE)
+
+    grDevices::pdf(tmp_pdf, width = 6, height = 4)
+    ok_rate <- tryCatch(
+        priv$.ratePlot(an$results$ratePlot, gg_def, light_theme),
+        finally = if (grDevices::dev.cur() > 1L) grDevices::dev.off()
+    )
+    expect_true(isTRUE(ok_rate))
+    sub_txt <- ggplot2::last_plot()$labels$subtitle
+    expect_true(grepl("p < 0\\.0001", sub_txt))
+    expect_false(grepl("p = 0([^1-9.]|$)", sub_txt))
+
+    grDevices::pdf(tmp_pdf, width = 6, height = 4)
+    ok_stab <- tryCatch(
+        priv$.stabPlot(an$results$stabPlot, gg_def, light_theme),
+        finally = if (grDevices::dev.cur() > 1L) grDevices::dev.off()
+    )
+    expect_true(isTRUE(ok_stab))
+    stab_lbls <- extract_labels(ggplot2::last_plot())
+    expect_true(any(grepl("^Shelf Life = [0-9]+\\.[0-9]$", stab_lbls)))
+
+    # Pick first batch plot and verify 1-decimal Statistical SL label
+    b1_item <- an$results$batchPlots$get(key = an$results$batchPlots$itemKeys[[1]])
+    grDevices::pdf(tmp_pdf, width = 6, height = 4)
+    ok_batch <- tryCatch(
+        priv$.batchPlot(b1_item, gg_def, light_theme),
+        finally = if (grDevices::dev.cur() > 1L) grDevices::dev.off()
+    )
+    expect_true(isTRUE(ok_batch))
+    batch_lbls <- extract_labels(ggplot2::last_plot())
+    expect_true(any(grepl("^Statistical SL = [0-9]+\\.[0-9]$", batch_lbls)))
+})
+
+test_that("mSTAB Direction 4.6: conditional Arrhenius citations, updated titles, and harmonized labels", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "jYS/R", "../../R", "../R"), pattern = "^mstab\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in rev(sort(r_files))) source(rf)
+
+    set.seed(42)
+    df <- data.frame(
+        Batch = factor(rep(c("B1", "B2", "B3"), each = 12)),
+        Month = rep(c(0, 3, 6, 9, 12, 18), 6),
+        Temp  = rep(c(25, 25, 25, 40, 40, 40), each = 6)
+    )
+    df$Assay <- 100 - (0.08 * exp(0.05 * (df$Temp - 25))) * df$Month + rnorm(nrow(df), 0, 0.15)
+    df_lt <- df[df$Temp == 25, ]
+
+    res_no_arrh <- mSTAB(
+        data = df_lt,
+        dep = "Assay",
+        time = "Month",
+        batch = "Batch",
+        specType = "both",
+        lsl = 90,
+        usl = 110,
+        showArrh = FALSE,
+        showShelfTable = TRUE,
+        showRegTable = TRUE
+    )
+    refs_no_arrh <- res_no_arrh$getRefs(recurse = TRUE)
+    expect_false("waterman2005" %in% refs_no_arrh)
+    expect_false("waterman2007" %in% refs_no_arrh)
+
+    # Verify shortened regTable column titles and title-cased OVERALL row labels
+    col_titles <- vapply(res_no_arrh$regTable$columns, function(cl) cl$title, character(1))
+    expect_true(all(c("Parameter", "Source", "Result", "ICH Q1E Basis") %in% col_titles))
+    shelf_df <- res_no_arrh$shelfTable$asDF
+    expect_true("<b>Overall / Proposed</b>" %in% shelf_df$batch)
+
+    res_arrh <- mSTAB(
+        data = df,
+        dep = "Assay",
+        time = "Month",
+        batch = "Batch",
+        tempVar = "Temp",
+        specType = "both",
+        lsl = 90,
+        usl = 110,
+        showArrh = TRUE
+    )
+    refs_arrh <- res_arrh$getRefs(recurse = TRUE)
+    expect_true("waterman2005" %in% refs_arrh)
+    expect_true("waterman2007" %in% refs_arrh)
+})
+
 

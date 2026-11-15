@@ -374,12 +374,12 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         `format`="zto,pvalue"),
                     list(
                         `name`="gg", 
-                        `title`="Greenhouse\u2013Geisser \u03B5", 
+                        `title`="Greenhouse-Geisser \u03B5", 
                         `type`="number", 
                         `format`="zto"),
                     list(
                         `name`="hf", 
-                        `title`="Huynh\u2013Feldt \u03B5", 
+                        `title`="Huynh-Feldt \u03B5", 
                         `type`="number", 
                         `format`="zto"),
                     list(

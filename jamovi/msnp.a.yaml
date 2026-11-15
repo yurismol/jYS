@@ -339,7 +339,7 @@ options:
           name: bonferroni
         - title: Holm
           name: holm
-        - title: Benjamini–Hochberg (FDR)
+        - title: Benjamini-Hochberg (FDR)
           name: fdr
       default: none
 

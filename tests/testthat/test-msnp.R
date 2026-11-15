@@ -349,6 +349,10 @@ test_that("mSNP Step 5: polymorphism df keeps test parameter after dropped group
     poly_df <- poly_tbl$asDF
     # For 3 genotypes and 2 observed groups (G3 is empty), poly_p matches pchisq with df=2, not df=4
     expect_equal(poly_df$poly_p[1], pchisq(poly_df$poly_chi[1], df = 2, lower.tail = FALSE))
+    expect_false(poly_tbl$getColumn("grp_G3_Empty")$visible)
+    expect_false("grp_G3_Empty" %in% names(poly_df))
+    expect_equal(poly_tbl$getColumn("genotype_chi")$title, "\u03c7\u00b2 (df=1)")
+    expect_equal(poly_tbl$getColumn("poly_chi")$title, "\u03c7\u00b2 (df=2)")
 
     # Test sex auto-detection notice
     df_sex <- data.frame(
@@ -366,4 +370,62 @@ test_that("mSNP Step 5: polymorphism df keeps test parameter after dropped group
         xLinked = TRUE
     )
     expect_true("sexLevelsAuto" %in% res_sex$itemNames)
+})
+
+test_that("mSNP Direction 4.3: all ggplots respect ggtheme and dark theme without scale or deprecation warnings", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R", "jYS/R"), pattern = "^msnp\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    set.seed(42)
+    n <- 120
+    df_snp <- data.frame(
+        snp1 = factor(sample(c("AA", "AT", "TT"), n, replace = TRUE, prob = c(0.4, 0.45, 0.15))),
+        snp2 = factor(sample(c("CC", "CG", "GG"), n, replace = TRUE, prob = c(0.35, 0.45, 0.2))),
+        snp3 = factor(sample(c("GG", "GA", "AA"), n, replace = TRUE, prob = c(0.5, 0.4, 0.1))),
+        status = factor(sample(c("Ctrl", "Case"), n, replace = TRUE), levels = c("Ctrl", "Case"))
+    )
+    an <- mSNPClass$new(
+        options = mSNPOptions$new(
+            vars = c("snp1", "snp2", "snp3"), outcome = "status",
+            hwTests = TRUE, qqPlot = TRUE, barPlot = TRUE,
+            assocEnable = TRUE, assocForest = TRUE, manhattanPlot = TRUE,
+            mdrEnable = TRUE, mdrHeatmap = TRUE, mdrBarPlot = TRUE,
+            ldEnable = TRUE, ldHeatmap = TRUE
+        ),
+        data = df_snp
+    )
+    an$run()
+    priv <- an$.__enclos_env__$private
+    gg_def <- suppressWarnings(jmvcore:::getGGTheme("default", 1, "spss"))
+    dark_theme <- list(color = c("#FFFFFF", "#79A6EA"), fill = c("#1E1E1E", "#A6C4F1"), palette = "spss", bw = FALSE)
+    bad_pat <- "Scale for|already present|Replacing|deprecated|legend\\.position"
+
+    render_specs <- list(
+        list(fn = ".plotQQ", img = an$results$hweGroup$qqPlot),
+        list(fn = ".plotBar", img = an$results$hweGroup$barPlot),
+        list(fn = ".plotForest", img = an$results$assocGroup$assocForest),
+        list(fn = ".plotMDRHeatmap", img = an$results$mdrGroup$mdrHeatmap),
+        list(fn = ".plotMDRBar", img = an$results$mdrGroup$mdrBarPlot),
+        list(fn = ".plotLDHeatmap", img = an$results$ldGroup$ldHeatmap),
+        list(fn = ".plotManhattan", img = an$results$assocGroup$manhattanPlot)
+    )
+    for (sp in render_specs) {
+        tmp_pdf <- tempfile(fileext = ".pdf")
+        grDevices::pdf(tmp_pdf, width = 6, height = 4)
+        msgs <- character()
+        ok <- tryCatch(
+            withCallingHandlers(
+                priv[[sp$fn]](sp$img, gg_def, dark_theme),
+                warning = function(w) { msgs <<- c(msgs, conditionMessage(w)); invokeRestart("muffleWarning") },
+                message = function(m) { msgs <<- c(msgs, conditionMessage(m)); invokeRestart("muffleMessage") }
+            ),
+            finally = {
+                if (grDevices::dev.cur() > 1L) grDevices::dev.off()
+                unlink(tmp_pdf)
+            }
+        )
+        expect_true(isTRUE(ok), info = sp$fn)
+        expect_false(any(grepl(bad_pat, msgs, ignore.case = TRUE)), info = paste(sp$fn, paste(msgs, collapse = " | ")))
+    }
 })

@@ -14,7 +14,7 @@ options:
       type: Data
 
     - name: rmCells
-      title: Repeated Measures Cells (Within-Subjects)
+      title: Repeated measures cells (within-subjects)
       type: Variables
       suggested:
         - continuous
@@ -28,7 +28,7 @@ options:
       default: Time
 
     - name: between
-      title: Between-Subjects Factors
+      title: Between-subjects factors
       type: Variables
       suggested:
         - nominal
@@ -47,22 +47,22 @@ options:
       default: []
 
     - name: testPillai
-      title: Pillai's Trace
+      title: Pillai's trace
       type: Bool
       default: true
 
     - name: testWilks
-      title: Wilks' Lambda
+      title: Wilks' lambda
       type: Bool
       default: true
 
     - name: testHotelling
-      title: Hotelling–Lawley Trace
+      title: Hotelling-Lawley trace
       type: Bool
       default: true
 
     - name: testRoy
-      title: Roy's Largest Root
+      title: Roy's largest root
       type: Bool
       default: true
 
@@ -70,40 +70,40 @@ options:
       title: Contrast type
       type: List
       options:
-        - title: Polynomial (Linear, Quadratic, etc.)
+        - title: Polynomial (linear, quadratic, etc.)
           name:  polynomial
-        - title: Difference (Reverse Helmert)
+        - title: Difference (reverse Helmert)
           name:  difference
         - title: Helmert
           name:  helmert
-        - title: Repeated (Successive differences)
+        - title: Repeated (successive differences)
           name:  repeated
-        - title: Treatment (Compare to baseline)
+        - title: Treatment (compare to baseline)
           name:  treatment
       default: polynomial
 
     - name: showUnivariate
-      title: Univariate Tests (Sphericity Corrections)
+      title: Univariate tests (sphericity corrections)
       type: Bool
       default: true
 
     - name: showSphericity
-      title: Sphericity Tests & Epsilon Corrections
+      title: Sphericity tests & epsilon corrections
       type: Bool
       default: true
 
     - name: showProfileAnalysis
-      title: Profile Analysis
+      title: Profile analysis
       type: Bool
       default: true
 
     - name: showContrastsTable
-      title: Within-Subjects Contrasts
+      title: Within-subjects contrasts
       type: Bool
       default: true
 
     - name: showAssumptionChecks
-      title: Assumption Checks
+      title: Assumption checks
       type: Bool
       default: true
 
@@ -113,7 +113,7 @@ options:
       default: true
 
     - name: showProfilePlot
-      title: Trajectory Plot
+      title: Trajectory plot
       type: Bool
       default: true
 
@@ -121,21 +121,21 @@ options:
       title: Plot error bars
       type: List
       options:
-        - title: 95% Confidence Interval
+        - title: 95% confidence interval
           name:  ci
-        - title: Standard Error (SE)
+        - title: Standard error (SE)
           name:  se
         - title: None
           name:  none
       default: ci
 
     - name: showHePlot
-      title: Scatter with Data Ellipses
+      title: Scatter with data ellipses
       type: Bool
       default: false
 
     - name: showOutlierPlot
-      title: Multivariate Outliers (Mahalanobis Distance)
+      title: Multivariate outliers (Mahalanobis distance)
       type: Bool
       default: false
 ...

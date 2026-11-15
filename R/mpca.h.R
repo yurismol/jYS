@@ -29,7 +29,7 @@ mPCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             show_roc_table = FALSE,
             roc_x = "1spec",
             roc_unit = "percent",
-            palBrewer = "Dark2",
+            palBrewer = "none",
             seed = 42, ...) {
 
             super$initialize(
@@ -168,7 +168,7 @@ mPCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "Set1",
                     "Set2",
                     "Set3"),
-                default="Dark2")
+                default="none")
             private$..seed <- jmvcore::OptionInteger$new(
                 "seed",
                 seed,
@@ -622,7 +622,7 @@ mPCA <- function(
     show_roc_table = FALSE,
     roc_x = "1spec",
     roc_unit = "percent",
-    palBrewer = "Dark2",
+    palBrewer = "none",
     seed = 42) {
 
     if ( ! requireNamespace("jmvcore", quietly=TRUE))

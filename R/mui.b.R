@@ -89,13 +89,35 @@ mUIClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
         },
 
-        .replaceLevels = function() {
+        .stripRocRaw = function(roc_obj, ci_obj = NULL) {
+            if (is.null(roc_obj)) return(NULL)
+            roc_slim <- roc_obj
+            for (k in c("cases", "controls", "predictor", "response", "original.predictor", "original.response", "call", "fun.sesp")) {
+                roc_slim[[k]] <- NULL
+            }
+            roc_slim$ci <- NULL
+            if (!is.null(roc_slim$auc)) {
+                attr(roc_slim$auc, "roc") <- NULL
+            }
+            if (!is.null(ci_obj)) {
+                ci_slim <- ci_obj
+                if (!is.null(attr(ci_slim, "auc"))) {
+                    attr(attr(ci_slim, "auc"), "roc") <- NULL
+                }
+                if (!is.null(attr(ci_slim, "roc"))) {
+                    attr(ci_slim, "roc") <- roc_slim
+                }
+                roc_slim$ci <- ci_slim
+            }
+            roc_slim
+        },
+
+        .replaceLevels = function(vars = self$options$test) {
             ref  <- self$options$ref
             ref0 <- self$options$refval
-            test <- self$options$test
             dat  <- data.frame(self$data, check.names=FALSE)
             if (nrow(dat) == 0) return(dat)
-            dat  <- jmvcore::select(dat, c(ref, test))
+            dat  <- jmvcore::select(dat, c(ref, vars))
             fct  <- dat[,1]
             lvl  <- levels(fct)
             ref1 <- toString(lvl[lvl!=ref0])
@@ -155,9 +177,10 @@ mUIClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 }
               } else {
                 if (self$options$youden) {
-                  roc  <- pROC::roc(dat[[ref]], dat[[var]])
+                  roc  <- pROC::roc(dat[[ref]], dat[[var]], quiet=TRUE)
                   best <- pROC::coords(roc, "best", ret=c("threshold", "specificity", "1-npv")[1])
-                  lth <- best[1,]; uth = best[1,]
+                  best_val <- if (is.data.frame(best) || is.matrix(best)) as.numeric(best[1, 1]) else as.numeric(best[1])
+                  lth <- best_val; uth = best_val
                 } else {
                   ui <- UncertainInterval::get.intersection(Vref, Vtest, model=model)
                   lth <- ui[length(ui)]; uth = ui[length(ui)]
@@ -221,35 +244,55 @@ mUIClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
               image <- self$results$plotsMD$get(key=var)
               image$setState(list(lth=lth, uth=uth))
 
-              if (self$options$show_roc_table) {
+              need_roc_tbl <- isTRUE(self$options$show_roc_table)
+              roc_image <- if (var %in% self$results$plotsROC$itemKeys) self$results$plotsROC$get(key=var) else NULL
+              need_roc_plt <- !is.null(roc_image)
+
+              if (need_roc_tbl || need_roc_plt) {
                 r <- try(pROC::roc(Vref, Vtest, quiet=TRUE), silent=TRUE)
                 if (!inherits(r, "try-error")) {
-                  auc_val <- as.numeric(pROC::auc(r))
-                  coords <- try(pROC::coords(r, x="best", best.method="youden", ret=c("threshold", "specificity", "sensitivity")), silent=TRUE)
-                  if (!inherits(coords, "try-error")) {
-                    # pROC::coords returns data.frame in newer versions, matrix in older
-                    if (is.data.frame(coords)) {
-                      cutoff <- as.numeric(coords[1, "threshold"])
-                      sp     <- as.numeric(coords[1, "specificity"])
-                      se     <- as.numeric(coords[1, "sensitivity"])
+                  if (need_roc_plt && !is.null(roc_image)) {
+                    old_seed <- if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) get(".Random.seed", envir = .GlobalEnv) else NULL
+                    set.seed(42)
+                    ci_auc <- try(pROC::ci.auc(r), silent=TRUE)
+                    if (is.null(old_seed)) {
+                      if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) rm(".Random.seed", envir = .GlobalEnv)
                     } else {
-                      if (is.matrix(coords)) {
-                        coords <- coords[1, ]
-                      }
-                      cutoff <- as.numeric(coords["threshold"])
-                      sp <- as.numeric(coords["specificity"])
-                      se <- as.numeric(coords["sensitivity"])
+                      assign(".Random.seed", old_seed, envir = .GlobalEnv)
                     }
-                    direction <- as.character(r$direction)
-                    
-                    self$results$stat$rocTable$setRow(rowKey=var, list(
-                      auc = auc_val,
-                      cutoff = cutoff,
-                      se = se,
-                      sp = sp,
-                      direction = direction
-                    ))
+                    if (inherits(ci_auc, "try-error")) ci_auc <- NULL
+                    roc_image$setState(list(roc = private$.stripRocRaw(r, ci_auc)))
                   }
+                  if (need_roc_tbl) {
+                    auc_val <- as.numeric(pROC::auc(r))
+                    coords <- try(pROC::coords(r, x="best", best.method="youden", ret=c("threshold", "specificity", "sensitivity")), silent=TRUE)
+                    if (!inherits(coords, "try-error")) {
+                      # pROC::coords returns data.frame in newer versions, matrix in older
+                      if (is.data.frame(coords)) {
+                        cutoff <- as.numeric(coords[1, "threshold"])
+                        sp     <- as.numeric(coords[1, "specificity"])
+                        se     <- as.numeric(coords[1, "sensitivity"])
+                      } else {
+                        if (is.matrix(coords)) {
+                          coords <- coords[1, ]
+                        }
+                        cutoff <- as.numeric(coords["threshold"])
+                        sp <- as.numeric(coords["specificity"])
+                        se <- as.numeric(coords["sensitivity"])
+                      }
+                      direction <- as.character(r$direction)
+                      
+                      self$results$stat$rocTable$setRow(rowKey=var, list(
+                        auc = auc_val,
+                        cutoff = cutoff,
+                        se = se,
+                        sp = sp,
+                        direction = direction
+                      ))
+                    }
+                  }
+                } else if (need_roc_plt && !is.null(roc_image)) {
+                  roc_image$setState(NULL)
                 }
               }
 
@@ -271,7 +314,7 @@ mUIClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             ref  <- self$options$ref
             test <- self$options$test
             key  <- image$key
-            dat  <- private$.replaceLevels()
+            dat  <- private$.replaceLevels(vars = key)
             if (is.null(dat) || nrow(dat) == 0) return(FALSE)
             fct  <- dat[,1]
             lvl  <- levels(fct)
@@ -311,20 +354,19 @@ mUIClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         },
 
         .plotROC=function(image, ggtheme, theme, ...) {
-            ref  <- self$options$ref
+            state <- image$state
+            if (is.null(state) || is.null(state$roc)) return(FALSE)
+
             test <- self$options$test
             key  <- image$key
-            dat  <- private$.replaceLevels()
-            if (is.null(dat) || nrow(dat) == 0) return(FALSE)
-
-            cols <- RColorBrewer::brewer.pal(n=8, name="Dark2")
-            col  <- cols[which(test==key)]
-            #self$results$text$setContent(dat[[ref]])
+            pal_theme <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
+            cols <- jmvcore::colorPalette(n = max(1L, length(test)), pal = pal_theme, type = "fill")
+            col  <- cols[which(test == key)]
             show_roc_cut <- self$options$show_roc_cut
-	    p <- pROC::plot.roc(dat[[ref]], dat[[key]], col=col,
+	    p <- pROC::plot.roc(state$roc, col=col,
                  legacy.axes=FALSE, thresholds="best",
                  print.thres=show_roc_cut, print.thres.col=col, print.auc=TRUE, print.thres.pch=19,
-                 ci=TRUE, ci.col=col, ci.type=c("bars", "shape", "no")[2],
+                 ci=!is.null(state$roc$ci), ci.col=col, ci.type=c("bars", "shape", "no")[2],
                  xlab=.("Specificity"), ylab=.("Sensitivity"),
                  print.thres.best.method="youden")
             print(p)
@@ -336,7 +378,7 @@ mUIClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             ref  <- self$options$ref
             test <- self$options$test
             key  <- image$key
-            dat  <- private$.replaceLevels()
+            dat  <- private$.replaceLevels(vars = key)
             if (is.null(dat) || nrow(dat) == 0) return(FALSE)
 
 	    p <- UncertainInterval::plotMD(dat[[ref]], dat[[key]], plot=TRUE,
@@ -350,10 +392,8 @@ mUIClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 y <- c(-0.1, -0.1, 100, 100)
                 polygon(x, y, angle=45, density=5, border=NA, col="red")
               }
-            } else if (self$options$youden) {
-              roc  <- pROC::roc(dat[[ref]], dat[[key]])
-              best <- pROC::coords(roc, "best", ret=c("threshold", "specificity", "1-npv")[1])
-              abline(v=best, col="green", lty=3, lwd=3)
+            } else if (self$options$youden && !is.null(state$lth) && !is.na(state$lth)) {
+              abline(v=state$lth, col="green", lty=3, lwd=3)
             }
             print(p)
             return(TRUE)

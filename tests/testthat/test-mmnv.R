@@ -231,10 +231,10 @@ test_that("mMNV works for Repeated Measures MANOVA", {
     expect_true(any(grepl("Evaluates equality of covariance matrices", assump_df$assessment)))
     expect_true(any(grepl("Evaluates multivariate skewness", assump_df$assessment)))
 
-    # 8c. En dash in univariate note
+    # 8c. Short hyphen in compound names in univariate note
     uni_notes <- res_rm$univariateTable$notes
-    expect_true(any(grepl("Greenhouse\u2013Geisser", unlist(lapply(uni_notes, function(n) n$note)))))
-    expect_true(any(grepl("Huynh\u2013Feldt", unlist(lapply(uni_notes, function(n) n$note)))))
+    expect_true(any(grepl("Greenhouse-Geisser", unlist(lapply(uni_notes, function(n) n$note)))))
+    expect_true(any(grepl("Huynh-Feldt", unlist(lapply(uni_notes, function(n) n$note)))))
 
     # 8d. Descriptives note wording
     means_notes <- res_multi_b$meansTable$notes

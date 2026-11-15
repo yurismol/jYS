@@ -8,7 +8,7 @@ items:
     - name: infoTable
       title: Model Information & Accuracy
       type: Table
-      rows: 6
+      rows: 1
       clearWith:
           - dep
           - covs
@@ -23,12 +23,26 @@ items:
           - val_split
           - cv_folds
       columns:
-          - name: metric
-            title: Metric
+          - name: arch
+            title: Hidden Layers
             type: text
-          - name: value
-            title: Value
-            type: text
+          - name: decay
+            title: Weight Decay
+            type: number
+          - name: maxit
+            title: Max Iterations
+            type: integer
+          - name: trainAcc
+            title: Training Accuracy (%)
+            type: number
+          - name: valAcc
+            title: Hold-out Accuracy (%)
+            type: number
+            visible: (partition == 'holdout')
+          - name: cvAcc
+            title: K-Fold CV Accuracy (%)
+            type: number
+            visible: (partition == 'kfold')
 
     - name: importanceTable
       title: Predictor Importance

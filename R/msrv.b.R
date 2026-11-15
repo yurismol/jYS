@@ -27,7 +27,7 @@ mSRVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
           adjSummaryTable$setNote('adj_note', .('Direct adjustment (G-computation) averages predicted survival over sample covariates. RMST is restricted mean survival time up to \u03c4.'))
 
           cifSummaryTable <- self$results$compRisksSection$cifSummaryTable
-          cifSummaryTable$setNote('cif_note', .('Cumulative incidence function (Aalen\u2013Johansen) estimates event probability accounting for competing risks.'))
+          cifSummaryTable$setNote('cif_note', .('Cumulative incidence function (Aalen-Johansen) estimates event probability accounting for competing risks.'))
 
           grayTestTable <- self$results$compRisksSection$grayTestTable
           grayTestTable$setNote('gray_note', .("Compares cumulative incidence functions between groups in the presence of competing risks."))
@@ -79,7 +79,33 @@ mSRVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
           dat <- data.frame(self$data, check.names=FALSE)
           private$.errorCheck(dat)
 
-          # Prepare clean data
+          srv <- private$.prepareSrvData(dat)
+          km_ctx <- private$.buildKmContext(srv$dat, srv)
+          private$.runKmSection(km_ctx, srv)
+          private$.runLogRankSection(km_ctx$dat_km, srv)
+          dat <- km_ctx$dat
+          time_var <- srv$time_var
+          tstart_var <- srv$tstart_var
+          status_var <- srv$status_var
+          subject_id_var <- srv$subject_id_var
+          group_var <- srv$group_var
+          covs <- srv$covs
+          has_tstart <- srv$has_tstart
+          has_cluster <- srv$has_cluster
+
+          private$.runCoxSection(dat, srv)
+
+          private$.runAdjustedSurvivalSection(dat, srv)
+          private$.runTimeDepRocSection(dat, srv)
+
+          if (self$options$showCompRisks) {
+              private$.runCompetingRisks(dat, srv$time_var, srv$tstart_var, srv$status_var, srv$subject_id_var, srv$group_var, srv$covs, srv$has_tstart, srv$has_cluster)
+          } else {
+              private$.clearCompRisksResults()
+          }
+      },
+
+      .prepareSrvData = function(dat) {
           time_var <- self$options$elapsed
           tstart_var <- self$options$tstart
           status_var <- self$options$status
@@ -90,1127 +116,1000 @@ mSRVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
           has_tstart <- !is.null(tstart_var) && tstart_var != "" && tstart_var %in% names(dat)
           has_cluster <- !is.null(subject_id_var) && subject_id_var != "" && subject_id_var %in% names(dat)
 
-          # Handle status variable and map event level
           status_col <- dat[[status_var]]
-          event_indicator <- NULL
-
-          # Convert character to factor for consistent level handling
           if (is.character(status_col)) {
               status_col <- as.factor(status_col)
           }
 
+          event_level <- self$options$statusEvent
           if (is.factor(status_col)) {
-              event_level <- self$options$statusEvent
               if (is.null(event_level) || event_level == "") {
                   levels_status <- levels(status_col)
-                  if (length(levels_status) >= 2) event_level <- levels_status[2]
-                  else event_level <- levels_status[1]
+                  event_level <- if (length(levels_status) >= 2) levels_status[2] else levels_status[1]
               }
               event_indicator <- as.numeric(status_col == event_level)
+          } else if (!is.null(event_level) && event_level != "") {
+              event_indicator <- as.numeric(as.character(status_col) == event_level)
           } else {
-              event_level <- self$options$statusEvent
-              if (!is.null(event_level) && event_level != "") {
-                  event_indicator <- as.numeric(as.character(status_col) == event_level)
-              } else {
-                  # If event_level is not specified for a numeric status column:
-                  # For 0/1, 1 is the event. For 1/2, 2 is the event.
-                  # We treat the maximum unique value as the event.
-                  vals <- unique(stats::na.omit(status_col))
-                  if (length(vals) == 2) {
-                      event_val <- max(vals)
-                      event_indicator <- as.numeric(status_col == event_val)
-                  } else {
-                      # Fallback if only 1 value or more than 2 values
-                      event_indicator <- as.numeric(status_col == 1)
-                  }
-              }
+              # For numeric status without explicit event level: treat 2nd value in binary 0/1 or 1/2 as event
+              vals <- unique(stats::na.omit(status_col))
+              event_val <- if (length(vals) == 2) max(vals) else 1
+              event_indicator <- as.numeric(status_col == event_val)
           }
 
           dat$..time <- as.numeric(dat[[time_var]])
           dat$..event <- event_indicator
-          if (has_tstart) {
-              dat$..tstart <- as.numeric(dat[[tstart_var]])
-          }
-          if (has_cluster) {
-              dat$..cluster <- as.factor(dat[[subject_id_var]])
-          }
+          if (has_tstart) dat$..tstart <- as.numeric(dat[[tstart_var]])
+          if (has_cluster) dat$..cluster <- as.factor(dat[[subject_id_var]])
 
-          # ----------------------------------------------------
-          # 1. Kaplan-Meier Survival Summary
-          # ----------------------------------------------------
-          surv_km_str <- if (has_tstart) "survival::Surv(..tstart, ..time, ..event)" else "survival::Surv(..time, ..event)"
+          list(
+              dat = dat,
+              time_var = time_var,
+              tstart_var = tstart_var,
+              status_var = status_var,
+              subject_id_var = subject_id_var,
+              group_var = group_var,
+              covs = covs,
+              has_tstart = has_tstart,
+              has_cluster = has_cluster
+          )
+      },
+
+      .buildKmContext = function(dat, srv) {
+          surv_km_str <- if (srv$has_tstart) "survival::Surv(..tstart, ..time, ..event)" else "survival::Surv(..time, ..event)"
           km_filter <- !is.na(dat$..time) & !is.na(dat$..event)
-          if (has_tstart) km_filter <- km_filter & !is.na(dat$..tstart)
+          if (srv$has_tstart) km_filter <- km_filter & !is.na(dat$..tstart)
 
-          if (!is.null(group_var)) {
-              dat$..group <- as.factor(dat[[group_var]])
+          if (!is.null(srv$group_var)) {
+              dat$..group <- as.factor(dat[[srv$group_var]])
               dat_km <- dat[km_filter & !is.na(dat$..group), ]
               formula_km <- stats::as.formula(paste(surv_km_str, "~ ..group"))
           } else {
               dat_km <- dat[km_filter, ]
               formula_km <- stats::as.formula(paste(surv_km_str, "~ 1"))
           }
+          list(dat = dat, dat_km = dat_km, formula_km = formula_km)
+      },
 
-          if (self$options$showKm && nrow(dat_km) > 0) {
+      .clearKmResults = function() {
+          self$results$kmSection$kmSummaryTable$deleteRows()
+          self$results$kmSection$kmRiskTable$deleteRows()
+          self$results$kmSection$kmPlot$setState(NULL)
+      },
 
-                  km_fit <- try(survival::survfit(formula_km, data = dat_km), silent = TRUE)
-                  if (!inherits(km_fit, "try-error")) {
-                      kmTable <- self$results$kmSection$kmSummaryTable
-                      kmTable$deleteRows()
-                      sum_km <- summary(km_fit)$table
+      .populateKmSummary = function(km_fit, group_var, has_tstart) {
+          kmTable <- self$results$kmSection$kmSummaryTable
+          kmTable$deleteRows()
+          sum_km <- summary(km_fit)$table
 
-                      get_val <- function(vec, names_to_try) {
-                          for (name in names_to_try) {
-                              if (name %in% names(vec)) return(as.numeric(vec[name]))
-                          }
-                          return(NA_real_)
-                      }
+          get_val <- function(vec, names_to_try) {
+              for (name in names_to_try) {
+                  if (name %in% names(vec)) return(as.numeric(vec[name]))
+              }
+              NA_real_
+          }
+          add_km_row <- function(row_key, group_label, vec) {
+              kmTable$addRow(rowKey = row_key, values = list(
+                  group  = group_label,
+                  n      = as.integer(get_val(vec, c("records", "n"))),
+                  events = as.integer(get_val(vec, c("events"))),
+                  median = get_val(vec, c("median")),
+                  lower  = get_val(vec, c("0.95LCL", "lower")),
+                  upper  = get_val(vec, c("0.95UCL", "upper"))
+              ))
+          }
 
-                      if (!is.null(group_var)) {
-                          if (is.matrix(sum_km)) {
-                              for (i in 1:nrow(sum_km)) {
-                                  row_name <- rownames(sum_km)[i]
-                                  clean_group <- gsub("^\\.\\.group=", "", row_name)
-                                  vec <- sum_km[i, ]
-                                  kmTable$addRow(rowKey=row_name, values=list(
-                                      group  = clean_group,
-                                      n      = as.integer(get_val(vec, c("records", "n"))),
-                                      events = as.integer(get_val(vec, c("events"))),
-                                      median = get_val(vec, c("median")),
-                                      lower  = get_val(vec, c("0.95LCL", "lower")),
-                                      upper  = get_val(vec, c("0.95UCL", "upper"))
-                                  ))
-                              }
-                          } else {
-                              # Single group after dropping missing/empty levels
-                              row_name <- "All"
-                              kmTable$addRow(rowKey=row_name, values=list(
-                                  group  = row_name,
-                                  n      = as.integer(get_val(sum_km, c("records", "n"))),
-                                  events = as.integer(get_val(sum_km, c("events"))),
-                                  median = get_val(sum_km, c("median")),
-                                  lower  = get_val(sum_km, c("0.95LCL", "lower")),
-                                  upper  = get_val(sum_km, c("0.95UCL", "upper"))
-                              ))
-                          }
-                      } else {
-                          kmTable$addRow(rowKey="All", values=list(
-                              group  = jmvcore::.("All"),
-                              n      = as.integer(get_val(sum_km, c("records", "n"))),
-                              events = as.integer(get_val(sum_km, c("events"))),
-                              median = get_val(sum_km, c("median")),
-                              lower  = get_val(sum_km, c("0.95LCL", "lower")),
-                              upper  = get_val(sum_km, c("0.95UCL", "upper"))
-                          ))
-                      }
-
-                      if (has_tstart) {
-                          kmTable$setNote('cp_note', .('<b>Counting process / Delayed entry</b>: Kaplan–Meier curves estimated with left truncation Surv(tstart, time, event).'))
-                      } else {
-                          kmTable$setNote('cp_note', NULL)
-                      }
-
-                      # Populate kmRiskTable if requested
-                      kmRiskTable <- self$results$kmSection$kmRiskTable
-                      kmRiskTable$deleteRows()
-                      if (self$options$kmTable) {
-                          max_time <- max(dat_km$..time, na.rm = TRUE)
-                          limit_time <- self$options$kmMaxTime
-                          if (!is.null(limit_time) && length(limit_time) > 0) {
-                              limit_val <- suppressWarnings(as.numeric(limit_time))
-                              if (!is.na(limit_val) && limit_val > 0) {
-                                  max_time <- limit_val
-                              }
-                          }
-                          time_points <- pretty(c(0, max_time))
-                          time_points <- time_points[time_points <= max_time]
-                          if (length(time_points) == 0) {
-                              time_points <- c(0)
-                          }
-                          sum_risk <- try(summary(km_fit, times = time_points, extend = TRUE), silent = TRUE)
-                          if (!inherits(sum_risk, "try-error")) {
-                              # Compute cumulative events per stratum
-                              events <- sum_risk$n.event
-                              if (!is.null(group_var) && !is.null(sum_risk$strata)) {
-                                  strata <- sum_risk$strata
-                                  cum_ev <- numeric(length(events))
-                                  for (st in unique(strata)) {
-                                      idx <- which(strata == st)
-                                      cum_ev[idx] <- cumsum(events[idx])
-                                  }
-                              } else {
-                                  cum_ev <- cumsum(events)
-                              }
-
-                              for (i in seq_along(sum_risk$time)) {
-                                  grp_val <- "All"
-                                  if (!is.null(group_var) && !is.null(sum_risk$strata)) {
-                                      grp_val <- gsub("^\\.\\.group=", "", as.character(sum_risk$strata[i]))
-                                  }
-                                  kmRiskTable$addRow(rowKey = as.character(i), values = list(
-                                      group = grp_val,
-                                      time = sum_risk$time[i],
-                                      nAtRisk = as.integer(sum_risk$n.risk[i]),
-                                      nEvent = as.integer(cum_ev[i])
-                                  ))
-                              }
-                          }
-                      }
-                  # Plot state (compact dataframe)
-                  if (self$options$kmPlot) {
-                      strata_names <- if (!is.null(km_fit$strata)) {
-                          rep(names(km_fit$strata), km_fit$strata)
-                      } else {
-                          rep("All", length(km_fit$time))
-                      }
-                      strata_clean <- sub("^\\.\\.group=", "", strata_names)
-                      df_km <- data.frame(
-                          time = km_fit$time,
-                          surv = km_fit$surv,
-                          cumhaz = if (!is.null(km_fit$cumhaz)) km_fit$cumhaz else -log(pmax(km_fit$surv, 1e-10)),
-                          lower = km_fit$lower,
-                          upper = km_fit$upper,
-                          n.censor = km_fit$n.censor,
-                          strata = strata_clean,
-                          stringsAsFactors = FALSE
-                      )
-                      u_strata <- unique(df_km$strata)
-                      t0_list <- lapply(u_strata, function(st) {
-                          data.frame(time = 0, surv = 1, cumhaz = 0, lower = 1, upper = 1, n.censor = 0, strata = st, stringsAsFactors = FALSE)
-                      })
-                      df_km <- rbind(do.call(rbind, t0_list), df_km)
-                      df_km <- df_km[order(df_km$strata, df_km$time), ]
-                      df_km$strata <- factor(df_km$strata, levels = u_strata)
-
-                      self$results$kmSection$kmPlot$setState(list(
-                          df = df_km,
-                          group_var = group_var,
-                          time_var = time_var
-                      ))
-                  } else {
-                      self$results$kmSection$kmPlot$setState(NULL)
+          if (!is.null(group_var)) {
+              if (is.matrix(sum_km)) {
+                  for (i in seq_len(nrow(sum_km))) {
+                      row_name <- rownames(sum_km)[i]
+                      add_km_row(row_name, gsub("^\\.\\.group=", "", row_name), sum_km[i, ])
                   }
               } else {
-                  self$results$kmSection$kmSummaryTable$deleteRows()
-                  self$results$kmSection$kmRiskTable$deleteRows()
-                  self$results$kmSection$kmPlot$setState(NULL)
-                  self$results$insert(1, jmvcore::Notice$new(self$options, name="kmFitError",
-                      type=jmvcore::NoticeType$WARNING,
-                      content=jmvcore::format(.("Kaplan\u2013Meier estimation failed: {reason}"), reason = jmvcore::extractErrorMessage(km_fit))))
+                  add_km_row("All", "All", sum_km)
               }
           } else {
-              self$results$kmSection$kmSummaryTable$deleteRows()
-              self$results$kmSection$kmRiskTable$deleteRows()
+              add_km_row("All", jmvcore::.("All"), sum_km)
+          }
+
+          if (has_tstart) {
+              kmTable$setNote('cp_note', .('<b>Counting process / Delayed entry</b>: Kaplan-Meier curves estimated with left truncation Surv(tstart, time, event).'))
+          } else {
+              kmTable$setNote('cp_note', NULL)
+          }
+      },
+
+      .populateKmRiskTable = function(km_fit, dat_km, group_var) {
+          kmRiskTable <- self$results$kmSection$kmRiskTable
+          kmRiskTable$deleteRows()
+          if (!self$options$kmTable) return()
+
+          max_time <- max(dat_km$..time, na.rm = TRUE)
+          limit_time <- self$options$kmMaxTime
+          if (!is.null(limit_time) && length(limit_time) > 0) {
+              limit_val <- suppressWarnings(as.numeric(limit_time))
+              if (!is.na(limit_val) && limit_val > 0) {
+                  max_time <- limit_val
+              }
+          }
+          time_points <- pretty(c(0, max_time))
+          time_points <- time_points[time_points <= max_time]
+          if (length(time_points) == 0) time_points <- c(0)
+
+          sum_risk <- try(summary(km_fit, times = time_points, extend = TRUE), silent = TRUE)
+          if (inherits(sum_risk, "try-error")) return()
+
+          events <- sum_risk$n.event
+          if (!is.null(group_var) && !is.null(sum_risk$strata)) {
+              strata <- sum_risk$strata
+              cum_ev <- numeric(length(events))
+              for (st in unique(strata)) {
+                  idx <- which(strata == st)
+                  cum_ev[idx] <- cumsum(events[idx])
+              }
+          } else {
+              cum_ev <- cumsum(events)
+          }
+
+          for (i in seq_along(sum_risk$time)) {
+              grp_val <- "All"
+              if (!is.null(group_var) && !is.null(sum_risk$strata)) {
+                  grp_val <- gsub("^\\.\\.group=", "", as.character(sum_risk$strata[i]))
+              }
+              kmRiskTable$addRow(rowKey = as.character(i), values = list(
+                  group   = grp_val,
+                  time    = sum_risk$time[i],
+                  nAtRisk = as.integer(sum_risk$n.risk[i]),
+                  nEvent  = as.integer(cum_ev[i])
+              ))
+          }
+      },
+
+      .buildKmPlotState = function(km_fit, group_var, time_var) {
+          if (!self$options$kmPlot) {
               self$results$kmSection$kmPlot$setState(NULL)
+              return()
           }
-
-          # ----------------------------------------------------
-          # 2. Log-rank Test
-          # ----------------------------------------------------
-          if (self$options$showLogRank && !is.null(group_var) && nrow(dat_km) > 0) {
-              ug <- unique(dat_km$..group)
-              if (length(ug) >= 2) {
-                  logRankTable <- self$results$logRankTable
-                  logRankTable$deleteRows()
-                  if (has_tstart) {
-                      fit_lr <- try(survival::coxph(survival::Surv(..tstart, ..time, ..event) ~ ..group, data = dat_km), silent = TRUE)
-                      if (!inherits(fit_lr, "try-error")) {
-                          s_lr <- summary(fit_lr)
-                          stat_val <- as.numeric(s_lr$sctest["test"])
-                          df_val <- as.integer(s_lr$sctest["df"])
-                          p_val <- as.numeric(s_lr$sctest["pvalue"])
-                          logRankTable$addRow(rowKey="test", values=list(
-                              chisq = stat_val,
-                              df    = df_val,
-                              p     = p_val
-                          ))
-                          logRankTable$setNote('cp_lr_note', .('Score (log-rank) test from Cox model is reported, as standard Mantel\u2013Cox log-rank is not defined for counting process data.'))
-                      } else {
-                          err_msg <- if (!is.null(attr(fit_lr, "condition"))) conditionMessage(attr(fit_lr, "condition")) else as.character(fit_lr)
-                          self$results$insert(1, jmvcore::Notice$new(self$options,
-                              name = "logRankWarn",
-                              type = jmvcore::NoticeType$WARNING,
-                              content = jmvcore::format(.("Log-rank test could not be computed: {err}"), err = trimws(err_msg))
-                          ))
-                      }
-                  } else {
-                      sdiff <- try(survival::survdiff(survival::Surv(..time, ..event) ~ ..group, data = dat_km), silent = TRUE)
-                      if (!inherits(sdiff, "try-error")) {
-                          df <- length(sdiff$n) - 1
-                          chisq <- sdiff$chisq
-                          pval <- 1 - stats::pchisq(chisq, df)
-                          logRankTable$addRow(rowKey="test", values=list(
-                              chisq = chisq,
-                              df    = df,
-                              p     = pval
-                          ))
-                          logRankTable$setNote('cp_lr_note', NULL)
-                      } else {
-                          err_msg <- if (!is.null(attr(sdiff, "condition"))) conditionMessage(attr(sdiff, "condition")) else as.character(sdiff)
-                          self$results$insert(1, jmvcore::Notice$new(self$options,
-                              name = "logRankWarn",
-                              type = jmvcore::NoticeType$WARNING,
-                              content = jmvcore::format(.("Log-rank test could not be computed: {err}"), err = trimws(err_msg))
-                          ))
-                      }
-                  }
-              } else {
-                  self$results$logRankTable$deleteRows()
-              }
+          strata_names <- if (!is.null(km_fit$strata)) {
+              rep(names(km_fit$strata), km_fit$strata)
           } else {
-              self$results$logRankTable$deleteRows()
+              rep("All", length(km_fit$time))
+          }
+          strata_clean <- sub("^\\.\\.group=", "", strata_names)
+          df_km <- data.frame(
+              time = km_fit$time,
+              surv = km_fit$surv,
+              cumhaz = if (!is.null(km_fit$cumhaz)) km_fit$cumhaz else -log(pmax(km_fit$surv, 1e-10)),
+              lower = km_fit$lower,
+              upper = km_fit$upper,
+              n.censor = km_fit$n.censor,
+              strata = strata_clean,
+              stringsAsFactors = FALSE
+          )
+          u_strata <- unique(df_km$strata)
+          t0_list <- lapply(u_strata, function(st) {
+              data.frame(time = 0, surv = 1, cumhaz = 0, lower = 1, upper = 1, n.censor = 0, strata = st, stringsAsFactors = FALSE)
+          })
+          df_km <- rbind(do.call(rbind, t0_list), df_km)
+          df_km <- df_km[order(df_km$strata, df_km$time), ]
+          df_km$strata <- factor(df_km$strata, levels = u_strata)
+
+          self$results$kmSection$kmPlot$setState(list(
+              df = df_km,
+              group_var = group_var,
+              time_var = time_var
+          ))
+      },
+
+      .runKmSection = function(km_ctx, srv) {
+          dat_km <- km_ctx$dat_km
+          if (!self$options$showKm || nrow(dat_km) == 0) {
+              private$.clearKmResults()
+              return()
+          }
+          km_fit <- try(survival::survfit(km_ctx$formula_km, data = dat_km), silent = TRUE)
+          if (inherits(km_fit, "try-error")) {
+              private$.clearKmResults()
+              self$results$insert(1, jmvcore::Notice$new(self$options, name="kmFitError",
+                  type=jmvcore::NoticeType$WARNING,
+                  content=jmvcore::format(.("Kaplan-Meier estimation failed: {reason}"), reason = jmvcore::extractErrorMessage(km_fit))))
+              return()
+          }
+          private$.populateKmSummary(km_fit, srv$group_var, srv$has_tstart)
+          private$.populateKmRiskTable(km_fit, dat_km, srv$group_var)
+          private$.buildKmPlotState(km_fit, srv$group_var, srv$time_var)
+      },
+
+      .runLogRankSection = function(dat_km, srv) {
+          logRankTable <- self$results$logRankTable
+          if (!self$options$showLogRank || is.null(srv$group_var) || nrow(dat_km) == 0 || length(unique(dat_km$..group)) < 2) {
+              logRankTable$deleteRows()
+              return()
+          }
+          logRankTable$deleteRows()
+          if (srv$has_tstart) {
+              fit_lr <- try(survival::coxph(survival::Surv(..tstart, ..time, ..event) ~ ..group, data = dat_km), silent = TRUE)
+              if (!inherits(fit_lr, "try-error")) {
+                  s_lr <- summary(fit_lr)
+                  logRankTable$addRow(rowKey="test", values=list(
+                      chisq = as.numeric(s_lr$sctest["test"]),
+                      df    = as.integer(s_lr$sctest["df"]),
+                      p     = as.numeric(s_lr$sctest["pvalue"])
+                  ))
+                  logRankTable$setNote('cp_lr_note', .('Score (log-rank) test from Cox model is reported, as standard Mantel-Cox log-rank is not defined for counting process data.'))
+              } else {
+                  err_msg <- if (!is.null(attr(fit_lr, "condition"))) conditionMessage(attr(fit_lr, "condition")) else as.character(fit_lr)
+                  self$results$insert(1, jmvcore::Notice$new(self$options,
+                      name = "logRankWarn",
+                      type = jmvcore::NoticeType$WARNING,
+                      content = jmvcore::format(.("Log-rank test could not be computed: {err}"), err = trimws(err_msg))
+                  ))
+              }
+              return()
           }
 
-          # ----------------------------------------------------
-          # 3. Cox Proportional Hazards Regression
-          # ----------------------------------------------------
-          if (self$options$showCox) {
-              terms <- c()
-              if (!is.null(group_var)) {
-                  dat$..group <- as.factor(dat[[group_var]])
-                  terms <- c(terms, "..group")
+          sdiff <- try(survival::survdiff(survival::Surv(..time, ..event) ~ ..group, data = dat_km), silent = TRUE)
+          if (!inherits(sdiff, "try-error")) {
+              df <- length(sdiff$n) - 1
+              chisq <- sdiff$chisq
+              pval <- 1 - stats::pchisq(chisq, df)
+              logRankTable$addRow(rowKey="test", values=list(
+                  chisq = chisq,
+                  df    = df,
+                  p     = pval
+              ))
+              logRankTable$setNote('cp_lr_note', NULL)
+          } else {
+              err_msg <- if (!is.null(attr(sdiff, "condition"))) conditionMessage(attr(sdiff, "condition")) else as.character(sdiff)
+              self$results$insert(1, jmvcore::Notice$new(self$options,
+                  name = "logRankWarn",
+                  type = jmvcore::NoticeType$WARNING,
+                  content = jmvcore::format(.("Log-rank test could not be computed: {err}"), err = trimws(err_msg))
+              ))
+          }
+      },
+
+      .cleanModelVarName = function(raw_name, group_var, covs) {
+          if (raw_name == "GLOBAL") {
+              return("GLOBAL")
+          }
+          if (grepl("^\\.\\.group", raw_name)) {
+              lvl <- gsub("^\\.\\.group_?", "", raw_name)
+              return(if (nzchar(lvl)) paste0(group_var, " (", lvl, ")") else group_var)
+          }
+          if (grepl("^\\.\\.cov_([0-9]+)", raw_name)) {
+              match_idx <- as.integer(gsub("^\\.\\.cov_([0-9]+).*", "\\1", raw_name))
+              rem_suffix <- gsub(paste0("^\\.\\.cov_", match_idx, "_?"), "", raw_name)
+              cov_name <- if (match_idx >= 1 && match_idx <= length(covs)) covs[match_idx] else paste0("cov_", match_idx)
+              return(if (nzchar(rem_suffix)) paste0(cov_name, " (", rem_suffix, ")") else cov_name)
+          }
+          raw_name
+      },
+
+      .buildPredictorVars = function(df, group_var, covs) {
+          terms <- c()
+          if (!is.null(group_var)) {
+              df$..group <- as.factor(df[[group_var]])
+              terms <- c(terms, "..group")
+          }
+          if (!is.null(covs) && length(covs) > 0) {
+              for (i in seq_along(covs)) {
+                  col_val <- df[[covs[i]]]
+                  term_name <- paste0("..cov_", i, "_")
+                  df[[term_name]] <- if (is.factor(col_val) || is.character(col_val)) as.factor(col_val) else as.numeric(col_val)
+                  terms <- c(terms, term_name)
               }
-              if (length(covs) > 0) {
-                  for (i in seq_along(covs)) {
-                      cov_name <- covs[i]
-                      col_val <- dat[[cov_name]]
-                      if (is.factor(col_val) || is.character(col_val)) {
-                          dat[[paste0("..cov_", i, "_")]] <- as.factor(col_val)
-                      } else {
-                          dat[[paste0("..cov_", i, "_")]] <- as.numeric(col_val)
-                      }
-                      terms <- c(terms, paste0("..cov_", i, "_"))
+          }
+          list(dat = df, terms = terms)
+      },
+
+      .clearCoxResults = function(include_timedep = FALSE) {
+          self$results$coxSection$coxFitTable$deleteRows()
+          self$results$coxSection$coxCoefTable$deleteRows()
+          self$results$coxSection$coxCoefTable$setRefs(character(0))
+          self$results$coxSection$coxForestPlot$setState(NULL)
+          self$results$coxSection$coxAssumpTable$deleteRows()
+          self$results$coxSection$schoenfeldPlots$clear()
+          if (include_timedep) {
+              self$results$coxSection$timeDepTable$deleteRows()
+          }
+      },
+
+      .fitCoxModel = function(formula_cox, dat_cox, has_cluster) {
+          if (isTRUE(self$options$coxFirth)) {
+              if (!requireNamespace("coxphf", quietly = TRUE)) {
+                  return(try(stop(jmvcore::.("The 'coxphf' package is required for Firth's penalized likelihood Cox regression. Please install it with install.packages('coxphf').")), silent = TRUE))
+              }
+              warn_coxfirth <- character(0)
+              cox_fit <- try(withCallingHandlers(
+                  coxphf::coxphf(as.formula(formula_cox), data = dat_cox, pl = TRUE),
+                  warning = function(w) {
+                      warn_coxfirth <<- c(warn_coxfirth, conditionMessage(w))
+                      invokeRestart("muffleWarning")
                   }
+              ), silent = TRUE)
+              if (!inherits(cox_fit, "try-error") && (length(warn_coxfirth) > 0 || any(is.na(cox_fit$ci.lower)) || any(is.na(cox_fit$prob)))) {
+                  wmsg <- if (length(warn_coxfirth) > 0) paste(unique(warn_coxfirth), collapse = "; ") else jmvcore::.("Profile likelihood confidence limits or p-values could not be evaluated.")
+                  self$results$insert(1, jmvcore::Notice$new(
+                      self$options,
+                      name = "coxFirthConvNotice",
+                      type = jmvcore::NoticeType$WARNING,
+                      content = jmvcore::format(jmvcore::.("Firth's Cox regression warning: {msg}"), msg = wmsg)
+                  ))
+              }
+              return(cox_fit)
+          }
+          cluster_arg <- if (has_cluster) dat_cox$..cluster else NULL
+          try(survival::coxph(as.formula(formula_cox), data = dat_cox, cluster = cluster_arg, x = TRUE), silent = TRUE)
+      },
+
+      .populateCoxFirth = function(cox_fit, srv) {
+          fitTable <- self$results$coxSection$coxFitTable
+          coefTable <- self$results$coxSection$coxCoefTable
+          coef_df_rows <- list()
+
+          stat_lr <- 2 * (cox_fit$loglik[2] - cox_fit$loglik[1])
+          df_lr <- as.integer(cox_fit$df)
+          fitTable$addRow(rowKey="lr", values=list(
+              test = jmvcore::.("Likelihood Ratio Test"),
+              stat = as.numeric(stat_lr),
+              df   = df_lr,
+              p    = as.numeric(1 - stats::pchisq(stat_lr, df_lr))
+          ))
+
+          stat_wald <- try(as.numeric(t(cox_fit$coefficients) %*% solve(cox_fit$var) %*% cox_fit$coefficients), silent = TRUE)
+          if (!inherits(stat_wald, "try-error") && !is.na(stat_wald)) {
+              fitTable$addRow(rowKey="wald", values=list(
+                  test = jmvcore::.("Wald Test"),
+                  stat = as.numeric(stat_wald),
+                  df   = df_lr,
+                  p    = as.numeric(1 - stats::pchisq(stat_wald, df_lr))
+              ))
+          }
+          fitTable$setNote("firth_fit_note", jmvcore::.("<b>Firth's penalized likelihood</b>: Likelihood Ratio and Wald tests assess the overall significance of the model (joint effect of all predictors) using penalized likelihood."))
+
+          coef_names <- names(cox_fit$coefficients)
+          se_vec <- sqrt(diag(cox_fit$var))
+          for (i in seq_along(coef_names)) {
+              raw_name <- coef_names[i]
+              clean_name <- private$.cleanModelVarName(raw_name, srv$group_var, srv$covs)
+              coef_val <- as.numeric(cox_fit$coefficients[i])
+              se_val <- as.numeric(se_vec[i])
+              p_val <- as.numeric(cox_fit$prob[i])
+              z_val <- if (!is.na(p_val) && p_val > 0 && p_val <= 1) {
+                  sign(coef_val) * sqrt(stats::qchisq(p_val, df = 1, lower.tail = FALSE))
+              } else if (!is.na(se_val) && se_val > 0) {
+                  coef_val / se_val
+              } else {
+                  NA_real_
               }
 
-              if (length(terms) > 0) {
-                  # Drop NAs
-                  cols_to_check <- c("..time", "..event", if (!is.null(group_var)) "..group" else NULL)
-                  if (has_tstart) cols_to_check <- c(cols_to_check, "..tstart")
-                  if (has_cluster) cols_to_check <- c(cols_to_check, "..cluster")
-                  if (length(covs) > 0) {
-                      for (i in seq_along(covs)) {
-                          cols_to_check <- c(cols_to_check, paste0("..cov_", i, "_"))
-                      }
-                  }
-                  dat_cox <- dat[stats::complete.cases(dat[, cols_to_check, drop=FALSE]), ]
+              coefTable$addRow(rowKey=raw_name, values=list(
+                  var     = clean_name,
+                  coef    = coef_val,
+                  se      = se_val,
+                  z       = z_val,
+                  p       = p_val,
+                  hr      = as.numeric(exp(coef_val)),
+                  hrLower = as.numeric(cox_fit$ci.lower[i]),
+                  hrUpper = as.numeric(cox_fit$ci.upper[i])
+              ))
+              coef_df_rows[[i]] <- data.frame(
+                  var = clean_name, coef = coef_val, hr = as.numeric(exp(coef_val)),
+                  lower = as.numeric(cox_fit$ci.lower[i]), upper = as.numeric(cox_fit$ci.upper[i]),
+                  stringsAsFactors = FALSE
+              )
+          }
 
-                  if (nrow(dat_cox) > 0) {
-                      dat_cox <- droplevels(dat_cox)
-                      surv_cox_str <- if (has_tstart) "survival::Surv(..tstart, ..time, ..event)" else "survival::Surv(..time, ..event)"
-                      formula_cox <- paste(surv_cox_str, "~", paste(terms, collapse = " + "))
+          coefTable$setRefs(c("firth1993", "coxphf"))
+          coefTable$setNote("firth_note", jmvcore::.("<b>Firth's penalized likelihood</b> (Firth, 1993) reduces small-sample bias and addresses monotone likelihood (separation) in Cox regression. Parameters are estimated by penalized maximum likelihood; hazard ratio confidence intervals, p-values, and signed z-statistics (sign(coef) * sqrt(chisq)) are based on profile penalized likelihood ratio tests."))
+          coefTable$setNote("cluster_note", if (srv$has_cluster) jmvcore::.("Clustering is not supported with Firth's penalized Cox regression; cluster adjustment was omitted.") else NULL)
+          coefTable$setNote("cp_note", if (srv$has_tstart) jmvcore::.("Counting process formulation with left-truncation (tstart, elapsed).") else NULL)
+          coef_df_rows
+      },
 
-                      if (isTRUE(self$options$coxFirth)) {
-                          if ( ! requireNamespace("coxphf", quietly = TRUE)) {
-                              cox_fit <- try(stop(jmvcore::.("The 'coxphf' package is required for Firth's penalized likelihood Cox regression. Please install it with install.packages('coxphf').")), silent = TRUE)
-                          } else {
-                              warn_coxfirth <- character(0)
-                              cox_fit <- try(withCallingHandlers(
-                                  coxphf::coxphf(as.formula(formula_cox), data = dat_cox, pl = TRUE),
-                                  warning = function(w) {
-                                      warn_coxfirth <<- c(warn_coxfirth, conditionMessage(w))
-                                      invokeRestart("muffleWarning")
-                                  }
-                              ), silent = TRUE)
-                              if (!inherits(cox_fit, "try-error") && (length(warn_coxfirth) > 0 || any(is.na(cox_fit$ci.lower)) || any(is.na(cox_fit$prob)))) {
-                                  wmsg <- if (length(warn_coxfirth) > 0) paste(unique(warn_coxfirth), collapse = "; ") else jmvcore::.("Profile likelihood confidence limits or p-values could not be evaluated.")
-                                  self$results$insert(1, jmvcore::Notice$new(
-                                      self$options,
-                                      name = "coxFirthConvNotice",
-                                      type = jmvcore::NoticeType$WARNING,
-                                      content = jmvcore::format(jmvcore::.("Firth's Cox regression warning: {msg}"), msg = wmsg)
-                                  ))
-                              }
-                          }
-                      } else {
-                          cluster_arg <- if (has_cluster) dat_cox$..cluster else NULL
-                          cox_fit <- try(survival::coxph(as.formula(formula_cox), data = dat_cox, cluster = cluster_arg, x = TRUE), silent = TRUE)
-                      }
+      .populateCoxStandard = function(cox_fit, srv) {
+          fitTable <- self$results$coxSection$coxFitTable
+          coefTable <- self$results$coxSection$coxCoefTable
+          coefTable$setRefs(character(0))
+          fitTable$setNote("firth_fit_note", NULL)
+          coefTable$setNote("firth_note", NULL)
 
-                      if (!inherits(cox_fit, "try-error")) {
-                          fitTable <- self$results$coxSection$coxFitTable
-                          fitTable$deleteRows()
-                          coefTable <- self$results$coxSection$coxCoefTable
-                          coefTable$deleteRows()
+          sum_cox <- summary(cox_fit)
+          fit_tests <- list(
+              lr    = list(entry = sum_cox$logtest,  label = jmvcore::.("Likelihood Ratio Test")),
+              wald  = list(entry = sum_cox$waldtest, label = jmvcore::.("Wald Test")),
+              score = list(entry = sum_cox$sctest,   label = jmvcore::.("Score (Log-rank) Test"))
+          )
+          for (rk in names(fit_tests)) {
+              ft <- fit_tests[[rk]]$entry
+              if (!is.null(ft)) {
+                  fitTable$addRow(rowKey = rk, values = list(
+                      test = fit_tests[[rk]]$label,
+                      stat = as.numeric(ft["test"]),
+                      df   = as.integer(ft["df"]),
+                      p    = as.numeric(ft["pvalue"])
+                  ))
+              }
+          }
 
-                          coef_df_rows <- list()
+          coefs <- sum_cox$coefficients
+          conf_int <- sum_cox$conf.int
+          coef_df_rows <- list()
+          if (!is.null(coefs)) {
+              row_names <- rownames(coefs)
+              se_col <- if ("robust se" %in% colnames(coefs)) "robust se" else "se(coef)"
+              for (i in seq_along(row_names)) {
+                  raw_name <- row_names[i]
+                  clean_name <- private$.cleanModelVarName(raw_name, srv$group_var, srv$covs)
+                  coefTable$addRow(rowKey=raw_name, values=list(
+                      var     = clean_name,
+                      coef    = as.numeric(coefs[i, "coef"]),
+                      se      = as.numeric(coefs[i, se_col]),
+                      z       = as.numeric(coefs[i, "z"]),
+                      p       = as.numeric(coefs[i, "Pr(>|z|)"]),
+                      hr      = as.numeric(conf_int[i, "exp(coef)"]),
+                      hrLower = as.numeric(conf_int[i, "lower .95"]),
+                      hrUpper = as.numeric(conf_int[i, "upper .95"])
+                  ))
+                  coef_df_rows[[i]] <- data.frame(
+                      var = clean_name, coef = as.numeric(coefs[i, "coef"]),
+                      hr = as.numeric(conf_int[i, "exp(coef)"]),
+                      lower = as.numeric(conf_int[i, "lower .95"]),
+                      upper = as.numeric(conf_int[i, "upper .95"]),
+                      stringsAsFactors = FALSE
+                  )
+              }
+              coefTable$setNote("cluster_note", if (srv$has_cluster) jmvcore::format(.("Standard errors and confidence intervals are adjusted for clustering by {var} (Huber-White robust sandwich estimator)."), var = srv$subject_id_var) else NULL)
+              coefTable$setNote("cp_note", if (srv$has_tstart) jmvcore::.("Counting process formulation with left-truncation (tstart, elapsed).") else NULL)
+          }
+          coef_df_rows
+      },
 
-                          if (inherits(cox_fit, "coxphf")) {
-                              stat_lr <- 2 * (cox_fit$loglik[2] - cox_fit$loglik[1])
-                              df_lr <- as.integer(cox_fit$df)
-                              p_lr <- as.numeric(1 - stats::pchisq(stat_lr, df_lr))
+      .computeSchoenfeldSpline = function(zph, pv, clean_pv) {
+          var_idx <- which(rownames(zph$table) == pv)
+          if (length(var_idx) == 0 || is.na(var_idx) || var_idx < 1 || var_idx > nrow(zph$table)) {
+              return(NULL)
+          }
+          xx <- zph$x
+          yy <- zph$y
+          y <- if (is.matrix(yy)) yy[, var_idx] else yy
+          keep <- !is.na(y)
 
-                              fitTable$addRow(rowKey="lr", values=list(
-                                  test = jmvcore::.("Likelihood Ratio Test"),
-                                  stat = as.numeric(stat_lr),
-                                  df   = df_lr,
-                                  p    = as.numeric(p_lr)
-                              ))
+          nsmo <- 40
+          df_sp <- 4
+          pred_x <- seq(from = min(xx), to = max(xx), length.out = nsmo)
+          lmat <- try(splines::ns(c(pred_x, xx), df = df_sp, intercept = TRUE), silent = TRUE)
+          if (inherits(lmat, "try-error") || sum(keep) < df_sp) return(NULL)
 
-                              stat_wald <- try(as.numeric(t(cox_fit$coefficients) %*% solve(cox_fit$var) %*% cox_fit$coefficients), silent = TRUE)
-                              if (!inherits(stat_wald, "try-error") && !is.na(stat_wald)) {
-                                  fitTable$addRow(rowKey="wald", values=list(
-                                      test = jmvcore::.("Wald Test"),
-                                      stat = as.numeric(stat_wald),
-                                      df   = df_lr,
-                                      p    = as.numeric(1 - stats::pchisq(stat_wald, df_lr))
-                                  ))
-                              }
+          pmat <- lmat[1:nsmo, , drop = FALSE]
+          xmat <- lmat[-(1:nsmo), , drop = FALSE]
+          qmat <- qr(xmat[keep, , drop = FALSE])
+          if (qmat$rank < df_sp) return(NULL)
 
-                              fitTable$setNote("firth_fit_note", jmvcore::.("<b>Firth's penalized likelihood</b>: Likelihood Ratio and Wald tests assess the overall significance of the model (joint effect of all predictors) using penalized likelihood."))
+          yhat <- as.numeric(pmat %*% qr.coef(qmat, y[keep]))
+          bk <- backsolve(qmat$qr[1:df_sp, 1:df_sp], diag(df_sp))
+          xtx <- bk %*% t(bk)
+          seval <- as.numeric(((pmat %*% xtx) * pmat) %*% rep(1, df_sp))
+          var_val <- if (is.matrix(zph$var)) zph$var[var_idx, var_idx] else zph$var[var_idx]
+          se_band <- 2 * sqrt(var_val * seval)
 
-                              coef_names <- names(cox_fit$coefficients)
-                              se_vec <- sqrt(diag(cox_fit$var))
+          tt <- if (!is.null(zph$time)) zph$time else xx
+          if (is.null(zph$transform) || zph$transform == "identity") {
+              pred_time <- pred_x
+              pts_time <- xx
+          } else if (zph$transform == "log") {
+              pred_time <- exp(pred_x)
+              pts_time <- exp(xx)
+          } else {
+              ord <- order(xx)
+              xx_ord <- xx[ord]
+              tt_ord <- tt[ord]
+              nodup <- !duplicated(xx_ord)
+              pred_time <- stats::approx(xx_ord[nodup], tt_ord[nodup], xout = pred_x, rule = 2)$y
+              pts_time <- tt
+          }
 
-                              for (i in seq_along(coef_names)) {
-                                  raw_name <- coef_names[i]
-                                  clean_name <- raw_name
-                                  if (grepl("^\\.\\.group", raw_name)) {
-                                      lvl <- gsub("^\\.\\.group_?", "", raw_name)
-                                      clean_name <- if (nzchar(lvl)) paste0(group_var, " (", lvl, ")") else group_var
-                                  } else if (grepl("^\\.\\.cov_([0-9]+)", raw_name)) {
-                                      match_idx <- as.integer(gsub("^\\.\\.cov_([0-9]+).*", "\\1", raw_name))
-                                      rem_suffix <- gsub(paste0("^\\.\\.cov_", match_idx, "_?"), "", raw_name)
-                                      cov_name <- if (match_idx >= 1 && match_idx <= length(covs)) covs[match_idx] else paste0("cov_", match_idx)
-                                      clean_name <- if (nzchar(rem_suffix)) paste0(cov_name, " (", rem_suffix, ")") else cov_name
-                                  }
+          list(
+              pts = data.frame(time = pts_time[keep], resid = as.numeric(y[keep])),
+              smooth = data.frame(time = pred_time, yhat = yhat, yup = as.numeric(yhat + se_band), ylow = as.numeric(yhat - se_band)),
+              var_name = clean_pv
+          )
+      },
 
-                                  coef_val <- as.numeric(cox_fit$coefficients[i])
-                                  se_val <- as.numeric(se_vec[i])
-                                  p_val <- as.numeric(cox_fit$prob[i])
-                                  z_val <- if (!is.na(p_val) && p_val > 0 && p_val <= 1) {
-                                      chisq_val <- stats::qchisq(p_val, df = 1, lower.tail = FALSE)
-                                      sign(coef_val) * sqrt(chisq_val)
-                                  } else if (!is.na(se_val) && se_val > 0) {
-                                      coef_val / se_val
-                                  } else {
-                                      NA_real_
-                                  }
+      .populateCoxPhAssumption = function(cox_fit, srv) {
+          assumpTable <- self$results$coxSection$coxAssumpTable
+          schoenfeldPlots <- self$results$coxSection$schoenfeldPlots
+          if (!self$options$coxAssump) {
+              assumpTable$deleteRows()
+              assumpTable$setNote("firth_assump_note", NULL)
+              schoenfeldPlots$clear()
+              return()
+          }
+          if (inherits(cox_fit, "coxphf")) {
+              assumpTable$deleteRows()
+              assumpTable$setNote("firth_assump_note", jmvcore::.("Proportional hazards assumption test via Schoenfeld residuals is not available for Firth's penalized Cox regression models."))
+              schoenfeldPlots$clear()
+              return()
+          }
+          assumpTable$setNote("firth_assump_note", NULL)
 
-                                  coefTable$addRow(rowKey=raw_name, values=list(
-                                      var     = clean_name,
-                                      coef    = coef_val,
-                                      se      = se_val,
-                                      z       = z_val,
-                                      p       = p_val,
-                                      hr      = as.numeric(exp(coef_val)),
-                                      hrLower = as.numeric(cox_fit$ci.lower[i]),
-                                      hrUpper = as.numeric(cox_fit$ci.upper[i])
-                                  ))
+          zph <- try(survival::cox.zph(cox_fit), silent = TRUE)
+          if (inherits(zph, "try-error")) {
+              err_msg <- conditionMessage(attr(zph, "condition"))
+              self$results$insert(1, jmvcore::Notice$new(self$options, name="coxZphError",
+                  type=jmvcore::NoticeType$WARNING,
+                  content=jmvcore::format(.("Proportional hazards test (cox.zph) could not be computed: {reason}"), reason = trimws(err_msg))))
+              assumpTable$deleteRows()
+              schoenfeldPlots$clear()
+              return()
+          }
 
-                                  coef_df_rows[[i]] <- data.frame(
-                                      var   = clean_name,
-                                      coef  = coef_val,
-                                      hr    = as.numeric(exp(coef_val)),
-                                      lower = as.numeric(cox_fit$ci.lower[i]),
-                                      upper = as.numeric(cox_fit$ci.upper[i]),
-                                      stringsAsFactors = FALSE
-                                  )
-                              }
+          assumpTable$deleteRows()
+          zph_table <- zph$table
+          zph_rows <- rownames(zph_table)
+          for (i in seq_along(zph_rows)) {
+              row_name <- zph_rows[i]
+              assumpTable$addRow(rowKey=row_name, values=list(
+                  var   = private$.cleanModelVarName(row_name, srv$group_var, srv$covs),
+                  chisq = as.numeric(zph_table[i, "chisq"]),
+                  df    = as.integer(zph_table[i, "df"]),
+                  p     = as.numeric(zph_table[i, "p"])
+              ))
+          }
 
-                              coefTable$setNote("firth_note", jmvcore::.("<b>Firth's penalized likelihood</b> (Firth, 1993) reduces small-sample bias and addresses monotone likelihood (separation) in Cox regression. Parameters are estimated by penalized maximum likelihood; hazard ratio confidence intervals, p-values, and signed z-statistics (sign(coef) * sqrt(chisq)) are based on profile penalized likelihood ratio tests."))
-                              if (has_cluster) {
-                                  coefTable$setNote("cluster_note", jmvcore::.("Clustering is not supported with Firth's penalized Cox regression; cluster adjustment was omitted."))
-                              } else {
-                                  coefTable$setNote("cluster_note", NULL)
-                              }
-                              if (has_tstart) {
-                                  coefTable$setNote("cp_note", jmvcore::.("Counting process formulation with left-truncation (tstart, elapsed)."))
-                              } else {
-                                  coefTable$setNote("cp_note", NULL)
-                              }
-                          } else {
-                              fitTable$setNote("firth_fit_note", NULL)
-                              coefTable$setNote("firth_note", NULL)
+          if (!self$options$showSchoenfeldPlot) {
+              if (length(schoenfeldPlots$items) > 0) schoenfeldPlots$clear()
+              return()
+          }
+          plot_vars <- zph_rows[zph_rows != "GLOBAL"]
+          existing_keys <- unlist(schoenfeldPlots$itemKeys, use.names = FALSE)
+          if (!identical(existing_keys, plot_vars)) {
+              schoenfeldPlots$clear()
+              for (pv in plot_vars) schoenfeldPlots$addItem(key = pv)
+          }
+          for (pv in plot_vars) {
+              clean_pv <- private$.cleanModelVarName(pv, srv$group_var, srv$covs)
+              item <- schoenfeldPlots$get(key = pv)
+              item$setTitle(jmvcore::format(.("Schoenfeld residuals \u2013 {var}"), var = clean_pv))
+              item$setState(private$.computeSchoenfeldSpline(zph, pv, clean_pv))
+          }
+      },
 
-                              # Model fit summaries
-                              sum_cox <- summary(cox_fit)
+      .runCoxSection = function(dat, srv) {
+          if (!self$options$showCox) {
+              private$.clearCoxResults(include_timedep = TRUE)
+              return()
+          }
 
-                              if (!is.null(sum_cox$logtest)) {
-                                  fitTable$addRow(rowKey="lr", values=list(
-                                      test = jmvcore::.("Likelihood Ratio Test"),
-                                      stat = as.numeric(sum_cox$logtest["test"]),
-                                      df   = as.integer(sum_cox$logtest["df"]),
-                                      p    = as.numeric(sum_cox$logtest["pvalue"])
-                                  ))
-                              }
-                              if (!is.null(sum_cox$waldtest)) {
-                                  fitTable$addRow(rowKey="wald", values=list(
-                                      test = jmvcore::.("Wald Test"),
-                                      stat = as.numeric(sum_cox$waldtest["test"]),
-                                      df   = as.integer(sum_cox$waldtest["df"]),
-                                      p    = as.numeric(sum_cox$waldtest["pvalue"])
-                                  ))
-                              }
-                              if (!is.null(sum_cox$sctest)) {
-                                  fitTable$addRow(rowKey="score", values=list(
-                                      test = jmvcore::.("Score (Log-rank) Test"),
-                                      stat = as.numeric(sum_cox$sctest["test"]),
-                                      df   = as.integer(sum_cox$sctest["df"]),
-                                      p    = as.numeric(sum_cox$sctest["pvalue"])
-                                  ))
-                              }
+          pred_info <- private$.buildPredictorVars(dat, srv$group_var, srv$covs)
+          dat <- pred_info$dat
+          terms <- pred_info$terms
 
-                              # Coefficients
-                              coefs <- sum_cox$coefficients
-                              conf_int <- sum_cox$conf.int
+          if (length(terms) == 0) {
+              private$.clearCoxResults()
+          } else {
+              cols_to_check <- c("..time", "..event", terms)
+              if (srv$has_tstart) cols_to_check <- c(cols_to_check, "..tstart")
+              if (srv$has_cluster) cols_to_check <- c(cols_to_check, "..cluster")
+              dat_cox <- dat[stats::complete.cases(dat[, cols_to_check, drop=FALSE]), ]
 
-                              if (!is.null(coefs)) {
-                                  row_names <- rownames(coefs)
-                                  se_col <- if ("robust se" %in% colnames(coefs)) "robust se" else "se(coef)"
-                                  for (i in seq_along(row_names)) {
-                                      raw_name <- row_names[i]
-                                      clean_name <- raw_name
-                                      if (grepl("^\\.\\.group", raw_name)) {
-                                          lvl <- gsub("^\\.\\.group_?", "", raw_name)
-                                          clean_name <- if (nzchar(lvl)) paste0(group_var, " (", lvl, ")") else group_var
-                                      } else if (grepl("^\\.\\.cov_([0-9]+)", raw_name)) {
-                                          match_idx <- as.integer(gsub("^\\.\\.cov_([0-9]+).*", "\\1", raw_name))
-                                          rem_suffix <- gsub(paste0("^\\.\\.cov_", match_idx, "_?"), "", raw_name)
-                                          cov_name <- if (match_idx >= 1 && match_idx <= length(covs)) covs[match_idx] else paste0("cov_", match_idx)
-                                          clean_name <- if (nzchar(rem_suffix)) paste0(cov_name, " (", rem_suffix, ")") else cov_name
-                                      }
+              if (nrow(dat_cox) == 0) {
+                  private$.clearCoxResults()
+              } else {
+                  dat_cox <- droplevels(dat_cox)
+                  surv_cox_str <- if (srv$has_tstart) "survival::Surv(..tstart, ..time, ..event)" else "survival::Surv(..time, ..event)"
+                  formula_cox <- paste(surv_cox_str, "~", paste(terms, collapse = " + "))
+                  cox_fit <- private$.fitCoxModel(formula_cox, dat_cox, srv$has_cluster)
 
-                                      coefTable$addRow(rowKey=raw_name, values=list(
-                                          var     = clean_name,
-                                          coef    = as.numeric(coefs[i, "coef"]),
-                                          se      = as.numeric(coefs[i, se_col]),
-                                          z       = as.numeric(coefs[i, "z"]),
-                                          p       = as.numeric(coefs[i, "Pr(>|z|)"]),
-                                          hr      = as.numeric(conf_int[i, "exp(coef)"]),
-                                          hrLower = as.numeric(conf_int[i, "lower .95"]),
-                                          hrUpper = as.numeric(conf_int[i, "upper .95"])
-                                      ))
-
-                                      coef_df_rows[[i]] <- data.frame(
-                                          var   = clean_name,
-                                          coef  = as.numeric(coefs[i, "coef"]),
-                                          hr    = as.numeric(conf_int[i, "exp(coef)"]),
-                                          lower = as.numeric(conf_int[i, "lower .95"]),
-                                          upper = as.numeric(conf_int[i, "upper .95"]),
-                                          stringsAsFactors = FALSE
-                                      )
-                                  }
-
-                                  if (has_cluster) {
-                                      coefTable$setNote("cluster_note", jmvcore::format(.("Standard errors and confidence intervals are adjusted for clustering by {var} (Huber\u2013White robust sandwich estimator)."), var = subject_id_var))
-                                  } else {
-                                      coefTable$setNote("cluster_note", NULL)
-                                  }
-                                  if (has_tstart) {
-                                      coefTable$setNote("cp_note", jmvcore::.("Counting process formulation with left-truncation (tstart, elapsed)."))
-                                  } else {
-                                      coefTable$setNote("cp_note", NULL)
-                                  }
-                              }
-                          }
-
-                          # Forest plot state (compact dataframe)
-                          if (self$options$coxForest && length(coef_df_rows) > 0) {
-                              coef_df <- do.call(rbind, coef_df_rows)
-                              self$results$coxSection$coxForestPlot$setState(list(coef_df = coef_df))
-                          } else {
-                              self$results$coxSection$coxForestPlot$setState(NULL)
-                          }
-
-                          # Proportionality check
-                          if (self$options$coxAssump) {
-                              if (inherits(cox_fit, "coxphf")) {
-                                  assumpTable <- self$results$coxSection$coxAssumpTable
-                                  assumpTable$deleteRows()
-                                  assumpTable$setNote("firth_assump_note", jmvcore::.("Proportional hazards assumption test via Schoenfeld residuals is not available for Firth's penalized Cox regression models."))
-                                  schoenfeldPlots <- self$results$coxSection$schoenfeldPlots
-                                  schoenfeldPlots$clear()
-                              } else {
-                                  self$results$coxSection$coxAssumpTable$setNote("firth_assump_note", NULL)
-                                  zph <- try(survival::cox.zph(cox_fit), silent = TRUE)
-                                  if (inherits(zph, "try-error")) {
-                                      err_msg <- conditionMessage(attr(zph, "condition"))
-                                      self$results$insert(1, jmvcore::Notice$new(self$options, name="coxZphError",
-                                          type=jmvcore::NoticeType$WARNING,
-                                          content=jmvcore::format(.("Proportional hazards test (cox.zph) could not be computed: {reason}"), reason = trimws(err_msg))))
-                                      self$results$coxSection$coxAssumpTable$deleteRows()
-                                      self$results$coxSection$schoenfeldPlots$clear()
-                                      zph <- NULL
-                                  }
-
-                                  if (!is.null(zph)) {
-                                      assumpTable <- self$results$coxSection$coxAssumpTable
-                                      assumpTable$deleteRows()
-                                      zph_table <- zph$table
-                                      zph_rows <- rownames(zph_table)
-
-                                      for (i in seq_along(zph_rows)) {
-                                          row_name <- zph_rows[i]
-                                          clean_name <- row_name
-                                          if (row_name == "GLOBAL") {
-                                              clean_name <- "GLOBAL"
-                                          } else if (grepl("^\\.\\.group", row_name)) {
-                                              lvl <- gsub("^\\.\\.group_?", "", row_name)
-                                              clean_name <- if (nzchar(lvl)) paste0(group_var, " (", lvl, ")") else group_var
-                                          } else if (grepl("^\\.\\.cov_([0-9]+)", row_name)) {
-                                              match_idx <- as.integer(gsub("^\\.\\.cov_([0-9]+).*", "\\1", row_name))
-                                              rem_suffix <- gsub(paste0("^\\.\\.cov_", match_idx, "_?"), "", row_name)
-                                              cov_name <- if (match_idx >= 1 && match_idx <= length(covs)) covs[match_idx] else paste0("cov_", match_idx)
-                                              clean_name <- if (nzchar(rem_suffix)) paste0(cov_name, " (", rem_suffix, ")") else cov_name
-                                          }
-
-                                          assumpTable$addRow(rowKey=row_name, values=list(
-                                              var    = clean_name,
-                                              chisq  = as.numeric(zph_table[i, "chisq"]),
-                                              df     = as.integer(zph_table[i, "df"]),
-                                              p      = as.numeric(zph_table[i, "p"])
-                                          ))
-                                      }
-
-                                      schoenfeldPlots <- self$results$coxSection$schoenfeldPlots
-                                      if (self$options$showSchoenfeldPlot) {
-                                          plot_vars <- zph_rows[zph_rows != "GLOBAL"]
-                                          existing_keys <- unlist(schoenfeldPlots$itemKeys, use.names = FALSE)
-                                          if (!identical(existing_keys, plot_vars)) {
-                                              schoenfeldPlots$clear()
-                                              for (pv in plot_vars) {
-                                                  schoenfeldPlots$addItem(key = pv)
-                                              }
-                                          }
-                                          for (pv in plot_vars) {
-                                              clean_pv <- pv
-                                              if (grepl("^\\.\\.group", pv)) {
-                                                  lvl <- gsub("^\\.\\.group_?", "", pv)
-                                                  clean_pv <- if (nzchar(lvl)) paste0(group_var, " (", lvl, ")") else group_var
-                                              } else if (grepl("^\\.\\.cov_([0-9]+)", pv)) {
-                                                  match_idx <- as.integer(gsub("^\\.\\.cov_([0-9]+).*", "\\1", pv))
-                                                  rem_suffix <- gsub(paste0("^\\.\\.cov_", match_idx, "_?"), "", pv)
-                                                  cov_name <- if (match_idx >= 1 && match_idx <= length(covs)) covs[match_idx] else paste0("cov_", match_idx)
-                                                  clean_pv <- if (nzchar(rem_suffix)) paste0(cov_name, " (", rem_suffix, ")") else cov_name
-                                              }
-                                              item <- schoenfeldPlots$get(key=pv)
-                                              item$setTitle(jmvcore::format(.("Schoenfeld residuals \u2013 {var}"), var = clean_pv))
-
-                                              var_idx <- which(rownames(zph$table) == pv)
-                                              if (length(var_idx) > 0 && !is.na(var_idx) && var_idx >= 1 && var_idx <= nrow(zph$table)) {
-                                                  xx <- zph$x
-                                                  yy <- zph$y
-                                                  y <- if (is.matrix(yy)) yy[, var_idx] else yy
-                                                  keep <- !is.na(y)
-
-                                                  nsmo <- 40
-                                                  df_sp <- 4
-                                                  pred_x <- seq(from = min(xx), to = max(xx), length.out = nsmo)
-                                                  temp <- c(pred_x, xx)
-                                                  lmat <- try(splines::ns(temp, df = df_sp, intercept = TRUE), silent = TRUE)
-
-                                                  if (!inherits(lmat, "try-error") && sum(keep) >= df_sp) {
-                                                      pmat <- lmat[1:nsmo, , drop = FALSE]
-                                                      xmat <- lmat[-(1:nsmo), , drop = FALSE]
-                                                      qmat <- qr(xmat[keep, , drop = FALSE])
-
-                                                      if (qmat$rank >= df_sp) {
-                                                          yhat <- as.numeric(pmat %*% qr.coef(qmat, y[keep]))
-                                                          bk <- backsolve(qmat$qr[1:df_sp, 1:df_sp], diag(df_sp))
-                                                          xtx <- bk %*% t(bk)
-                                                          seval <- as.numeric(((pmat %*% xtx) * pmat) %*% rep(1, df_sp))
-                                                          var_val <- if (is.matrix(zph$var)) zph$var[var_idx, var_idx] else zph$var[var_idx]
-                                                          se_band <- 2 * sqrt(var_val * seval)
-                                                          yup <- as.numeric(yhat + se_band)
-                                                          ylow <- as.numeric(yhat - se_band)
-
-                                                          tt <- if (!is.null(zph$time)) zph$time else xx
-                                                          if (is.null(zph$transform) || zph$transform == "identity") {
-                                                              pred_time <- pred_x
-                                                              pts_time <- xx
-                                                          } else if (zph$transform == "log") {
-                                                              pred_time <- exp(pred_x)
-                                                              pts_time <- exp(xx)
-                                                          } else {
-                                                              ord <- order(xx)
-                                                              xx_ord <- xx[ord]
-                                                              tt_ord <- tt[ord]
-                                                              nodup <- !duplicated(xx_ord)
-                                                              pred_time <- stats::approx(xx_ord[nodup], tt_ord[nodup], xout = pred_x, rule = 2)$y
-                                                              pts_time <- tt
-                                                          }
-
-                                                          pts_df <- data.frame(time = pts_time[keep], resid = as.numeric(y[keep]))
-                                                          smooth_df <- data.frame(time = pred_time, yhat = yhat, yup = yup, ylow = ylow)
-                                                          item_state <- list(pts = pts_df, smooth = smooth_df, var_name = clean_pv)
-                                                          item$setState(item_state)
-                                                      } else {
-                                                          item$setState(NULL)
-                                                      }
-                                                  } else {
-                                                      item$setState(NULL)
-                                                  }
-                                              } else {
-                                                  item$setState(NULL)
-                                              }
-                                          }
-                                      } else {
-                                          if (length(schoenfeldPlots$items) > 0) {
-                                              schoenfeldPlots$clear()
-                                          }
-                                      }
-                                  }
-                              }
-                          } else {
-                              self$results$coxSection$coxAssumpTable$deleteRows()
-                              self$results$coxSection$coxAssumpTable$setNote("firth_assump_note", NULL)
-                              self$results$coxSection$schoenfeldPlots$clear()
-                          }
-                      } else {
-                          self$results$coxSection$coxFitTable$deleteRows()
-                          self$results$coxSection$coxCoefTable$deleteRows()
-                          self$results$coxSection$coxForestPlot$setState(NULL)
-                          self$results$coxSection$coxAssumpTable$deleteRows()
-                          self$results$coxSection$schoenfeldPlots$clear()
-                          self$results$insert(1, jmvcore::Notice$new(self$options, name="coxFitError",
-                              type=jmvcore::NoticeType$WARNING,
-                              content=jmvcore::format(.("Cox proportional hazards model fitting failed: {reason}"), reason = jmvcore::extractErrorMessage(cox_fit))))
-                      }
+                  if (inherits(cox_fit, "try-error")) {
+                      private$.clearCoxResults()
+                      self$results$insert(1, jmvcore::Notice$new(self$options, name="coxFitError",
+                          type=jmvcore::NoticeType$WARNING,
+                          content=jmvcore::format(.("Cox proportional hazards model fitting failed: {reason}"), reason = jmvcore::extractErrorMessage(cox_fit))))
                   } else {
                       self$results$coxSection$coxFitTable$deleteRows()
                       self$results$coxSection$coxCoefTable$deleteRows()
-                      self$results$coxSection$coxForestPlot$setState(NULL)
-                      self$results$coxSection$coxAssumpTable$deleteRows()
-                      self$results$coxSection$schoenfeldPlots$clear()
-                  }
-              } else {
-                  self$results$coxSection$coxFitTable$deleteRows()
-                  self$results$coxSection$coxCoefTable$deleteRows()
-                  self$results$coxSection$coxForestPlot$setState(NULL)
-                  self$results$coxSection$coxAssumpTable$deleteRows()
-                  self$results$coxSection$schoenfeldPlots$clear()
-              }
+                      coef_df_rows <- if (inherits(cox_fit, "coxphf")) {
+                          private$.populateCoxFirth(cox_fit, srv)
+                      } else {
+                          private$.populateCoxStandard(cox_fit, srv)
+                      }
 
-              if (self$options$showTimeDepEffects) {
-                  private$.runTimeDepCox(dat, time_var, tstart_var, subject_id_var, group_var, covs, has_tstart, has_cluster)
-              } else {
-                  self$results$coxSection$timeDepTable$deleteRows()
+                      if (self$options$coxForest && length(coef_df_rows) > 0) {
+                          self$results$coxSection$coxForestPlot$setState(list(coef_df = do.call(rbind, coef_df_rows)))
+                      } else {
+                          self$results$coxSection$coxForestPlot$setState(NULL)
+                      }
+                      private$.populateCoxPhAssumption(cox_fit, srv)
+                  }
               }
+          }
+
+          if (self$options$showTimeDepEffects) {
+              private$.runTimeDepCox(dat, srv$time_var, srv$tstart_var, srv$subject_id_var, srv$group_var, srv$covs, srv$has_tstart, srv$has_cluster)
           } else {
-              self$results$coxSection$coxFitTable$deleteRows()
-              self$results$coxSection$coxCoefTable$deleteRows()
-              self$results$coxSection$coxForestPlot$setState(NULL)
-              self$results$coxSection$coxAssumpTable$deleteRows()
-              self$results$coxSection$schoenfeldPlots$clear()
               self$results$coxSection$timeDepTable$deleteRows()
           }
+      },
 
-          # ----------------------------------------------------
-          # 4. Adjusted Survival Curves (Direct / G-computation)
-          # ----------------------------------------------------
-          adjSummaryTable <- self$results$adjSection$adjSummaryTable
-          if (self$options$showAdjCurves) {
-              exp_var <- self$options$adjExposure
-              if (is.null(exp_var) || exp_var == "") {
-                  exp_var <- group_var
+      .getCounterfactualBase = function(dat_sub, has_cluster, has_tstart) {
+          if (!has_cluster) return(dat_sub)
+          ord <- if (has_tstart) order(dat_sub$..cluster, dat_sub$..tstart) else seq_len(nrow(dat_sub))
+          dat_sorted <- dat_sub[ord, , drop = FALSE]
+          dat_sorted[!duplicated(dat_sorted$..cluster), , drop = FALSE]
+      },
+
+      .calcCounterfactualExpEta = function(df_cf_base, z, factor_levels, tt, coef_fit) {
+          df_cf <- df_cf_base
+          df_cf$..adj_exp <- factor(z, levels = factor_levels)
+          mm_cf <- stats::model.matrix(tt, data = df_cf)
+          if ("(Intercept)" %in% colnames(mm_cf)) {
+              mm_cf <- mm_cf[, -which(colnames(mm_cf) == "(Intercept)"), drop = FALSE]
+          }
+          common_cols <- intersect(names(coef_fit), colnames(mm_cf))
+          eta <- as.vector(mm_cf[, common_cols, drop = FALSE] %*% coef_fit[common_cols])
+          exp(eta)
+      },
+
+      .computeAdjBootCi = function(dat_adj, formula_adj, tt, eval_times, levels_z, has_cluster, has_tstart) {
+          B <- 100
+          boot_arr <- array(NA_real_, dim = c(B, length(eval_times), length(levels_z)),
+                            dimnames = list(NULL, NULL, levels_z))
+
+          old_seed <- if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) get(".Random.seed", envir = .GlobalEnv) else NULL
+          on.exit({
+              if (!is.null(old_seed)) {
+                  assign(".Random.seed", old_seed, envir = .GlobalEnv)
+              } else if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) {
+                  rm(".Random.seed", envir = .GlobalEnv)
               }
+          }, add = TRUE)
+          set.seed(42)
 
-              adjSummaryTable$deleteRows()
-              if (isTRUE(self$options$coxFirth)) {
-                  adjSummaryTable$setNote('firth_na_note', jmvcore::.("Firth's penalized likelihood is not applicable to adjusted survival curves; standard Cox regression was used."))
-              } else {
-                  adjSummaryTable$setNote('firth_na_note', NULL)
-              }
-                  if (is.null(exp_var) || exp_var == "" || !(exp_var %in% names(dat))) {
-                      adjSummaryTable$setNote('exp_warn', .("Please select a Grouping Variable or Exposure Variable to compute adjusted survival curves."))
-                      self$results$adjSection$adjPlot$setState(NULL)
-                  } else {
-                      exp_col <- dat[[exp_var]]
-                      if (!is.factor(exp_col) && length(unique(stats::na.omit(exp_col))) > 10) {
-                          adjSummaryTable$setNote('exp_warn', .("The selected exposure variable must be categorical or have 10 or fewer distinct values."))
-                          self$results$adjSection$adjPlot$setState(NULL)
-                      } else {
-                          adjSummaryTable$setNote('exp_warn', NULL)
-                          dat$..adj_exp <- as.factor(exp_col)
-                          levels_z <- levels(dat$..adj_exp)
-                          levels_z <- levels_z[levels_z %in% unique(as.character(stats::na.omit(dat$..adj_exp)))]
-
-                          if (length(levels_z) < 2) {
-                              adjSummaryTable$setNote('exp_warn', .("The exposure variable must have at least two distinct levels."))
-                              self$results$adjSection$adjPlot$setState(NULL)
-                          } else {
-                              # Adjustment covariates (confounders)
-                              adj_covs <- covs[covs != exp_var]
-                              adj_terms <- c("..adj_exp")
-                              if (length(adj_covs) > 0) {
-                                  for (i in seq_along(adj_covs)) {
-                                      c_name <- adj_covs[i]
-                                      c_val <- dat[[c_name]]
-                                      if (is.factor(c_val) || is.character(c_val)) {
-                                          dat[[paste0("..adj_cov_", i, "_")]] <- as.factor(c_val)
-                                      } else {
-                                          dat[[paste0("..adj_cov_", i, "_")]] <- as.numeric(c_val)
-                                      }
-                                      adj_terms <- c(adj_terms, paste0("..adj_cov_", i, "_"))
-                                  }
-                              }
-
-                              cols_needed <- c("..time", "..event", "..adj_exp")
-                              if (has_tstart) cols_needed <- c(cols_needed, "..tstart")
-                              if (length(adj_covs) > 0) {
-                                  for (i in seq_along(adj_covs)) {
-                                      cols_needed <- c(cols_needed, paste0("..adj_cov_", i, "_"))
-                                  }
-                              }
-                              dat_adj <- dat[stats::complete.cases(dat[, cols_needed, drop = FALSE]), ]
-
-                              if (nrow(dat_adj) > 0) {
-                                  surv_adj_str <- if (has_tstart) "survival::Surv(..tstart, ..time, ..event)" else "survival::Surv(..time, ..event)"
-                                  formula_adj <- paste(surv_adj_str, "~", paste(adj_terms, collapse = " + "))
-                                  adj_fit <- try(survival::coxph(as.formula(formula_adj), data = dat_adj, x = TRUE), silent = TRUE)
-
-                                  if (!inherits(adj_fit, "try-error")) {
-                                      tau <- max(dat_adj$..time, na.rm = TRUE)
-                                      limit_time <- self$options$kmMaxTime
-                                      if (!is.null(limit_time) && limit_time > 0) {
-                                          tau <- min(tau, limit_time)
-                                      }
-                                      adjSummaryTable$setNote('tau_note', jmvcore::format(.("Restricted mean survival time evaluated up to \u03c4 = {tau}."), tau = round(tau, 2)))
-                                      if (has_tstart && !has_cluster) {
-                                          adjSummaryTable$setNote('weight_note', jmvcore::.("Subject ID was not specified; all interval rows are weighted as independent observations in standardization."))
-                                      } else {
-                                          adjSummaryTable$setNote('weight_note', NULL)
-                                      }
-
-                                      bh <- try(survival::basehaz(adj_fit, centered = FALSE), silent = TRUE)
-                                      if (!inherits(bh, "try-error") && nrow(bh) > 0) {
-                                          tt <- stats::delete.response(stats::terms(adj_fit))
-                                          time_range <- max(dat_adj$..time, na.rm = TRUE)
-                                          eval_times <- sort(unique(c(0, pretty(c(0, time_range), n = 100), time_range)))
-                                          h0_step <- stats::stepfun(bh$time, c(0, bh$hazard))
-                                          h0_eval <- h0_step(eval_times)
-
-                                          adj_curves <- list()
-                                          coef_fit <- stats::coef(adj_fit)
-                                          df_cf_base <- if (has_cluster) {
-                                              ord <- if (has_tstart) order(dat_adj$..cluster, dat_adj$..tstart) else seq_len(nrow(dat_adj))
-                                              dat_sorted <- dat_adj[ord, , drop = FALSE]
-                                              dat_sorted[!duplicated(dat_sorted$..cluster), , drop = FALSE]
-                                          } else {
-                                              dat_adj
-                                          }
-
-                                          for (z in levels_z) {
-                                              df_cf <- df_cf_base
-                                              df_cf$..adj_exp <- factor(z, levels = levels(dat_adj$..adj_exp))
-                                              mm_cf <- stats::model.matrix(tt, data = df_cf)
-                                              if ("(Intercept)" %in% colnames(mm_cf)) {
-                                                  mm_cf <- mm_cf[, -which(colnames(mm_cf) == "(Intercept)"), drop = FALSE]
-                                              }
-                                              common_cols <- intersect(names(coef_fit), colnames(mm_cf))
-                                              eta <- as.vector(mm_cf[, common_cols, drop = FALSE] %*% coef_fit[common_cols])
-                                              exp_eta <- exp(eta)
-
-                                              s_eval <- rowMeans(exp(-outer(h0_eval, exp_eta, "*")))
-
-                                              t_full <- c(0, bh$time)
-                                              h0_full <- c(0, bh$hazard)
-                                              s_full <- rowMeans(exp(-outer(h0_full, exp_eta, "*")))
-
-                                              med_idx <- which(s_full <= 0.5)[1]
-                                              med_val <- if (!is.na(med_idx)) t_full[med_idx] else NA_real_
-
-                                              t_sub <- t_full[t_full <= tau]
-                                              s_sub <- s_full[t_full <= tau]
-                                              if (tail(t_sub, 1) < tau) {
-                                                  s_sub <- c(s_sub, tail(s_sub, 1))
-                                                  t_sub <- c(t_sub, tau)
-                                              }
-                                               rmst_val <- sum(s_sub[-length(s_sub)] * diff(t_sub))
-
-                                               n_z <- if (has_cluster) {
-                                                   length(unique(dat_adj$..cluster[dat_adj$..adj_exp == z]))
-                                               } else {
-                                                   sum(dat_adj$..adj_exp == z)
-                                               }
-                                               events_z <- if (has_cluster) {
-                                                   length(unique(dat_adj$..cluster[dat_adj$..adj_exp == z & dat_adj$..event == 1]))
-                                               } else {
-                                                   sum(dat_adj$..event[dat_adj$..adj_exp == z] == 1)
-                                               }
-
-                                               adjSummaryTable$addRow(rowKey = as.character(z), values = list(
-                                                   group  = as.character(z),
-                                                   n      = as.integer(n_z),
-                                                   events = as.integer(events_z),
-                                                   median = med_val,
-                                                   rmst   = rmst_val
-                                               ))
-
-                                               adj_curves[[z]] <- list(
-                                                   times = eval_times,
-                                                   surv  = s_eval,
-                                                   lower = NULL,
-                                                   upper = NULL
-                                               )
-                                           }
-
-                                           if (has_cluster) {
-                                               adjSummaryTable$setNote('cluster_note', jmvcore::.('Sample size (n) and events count unique subjects.'))
-                                           } else {
-                                               adjSummaryTable$setNote('cluster_note', NULL)
-                                           }
-
-                                           if (self$options$adjCI) {
-                                               B <- 100
-                                               boot_arr <- array(NA_real_, dim = c(B, length(eval_times), length(levels_z)),
-                                                                 dimnames = list(NULL, NULL, levels_z))
-
-                                               old_seed <- if (exists('.Random.seed', envir = .GlobalEnv, inherits = FALSE)) get('.Random.seed', envir = .GlobalEnv) else NULL
-                                               on.exit({
-                                                   if (!is.null(old_seed)) {
-                                                       assign('.Random.seed', old_seed, envir = .GlobalEnv)
-                                                   } else if (exists('.Random.seed', envir = .GlobalEnv, inherits = FALSE)) {
-                                                       rm('.Random.seed', envir = .GlobalEnv)
-                                                   }
-                                               }, add = TRUE)
-                                               set.seed(42)
-
-                                               if (has_cluster) {
-                                                   cluster_ids <- unique(dat_adj$..cluster)
-                                                   n_clusters <- length(cluster_ids)
-                                                   split_indices <- split(seq_len(nrow(dat_adj)), dat_adj$..cluster)
-                                               } else {
-                                                   N_adj <- nrow(dat_adj)
-                                               }
-
-                                               for (b in seq_len(B)) {
-                                                   if (b %% 10 == 0) private$.checkpoint()
-                                                   if (has_cluster) {
-                                                       sampled_clusters <- sample(cluster_ids, size = n_clusters, replace = TRUE)
-                                                       idx_b <- unlist(split_indices[as.character(sampled_clusters)], use.names = FALSE)
-                                                   } else {
-                                                       idx_b <- sample(N_adj, replace = TRUE)
-                                                   }
-                                                   dat_b <- dat_adj[idx_b, ]
-                                                   fit_b <- try(survival::coxph(as.formula(formula_adj), data = dat_b, x = TRUE), silent = TRUE)
-                                                   if (inherits(fit_b, 'try-error')) next
-                                                   bh_b <- try(survival::basehaz(fit_b, centered = FALSE), silent = TRUE)
-                                                   if (inherits(bh_b, 'try-error') || nrow(bh_b) == 0) next
-
-                                                   h0_step_b <- stats::stepfun(bh_b$time, c(0, bh_b$hazard))
-                                                   h0_eval_b <- h0_step_b(eval_times)
-                                                   coef_b <- stats::coef(fit_b)
-                                                   df_b_base <- if (has_cluster) {
-                                                       ord_b <- if (has_tstart) order(dat_b$..cluster, dat_b$..tstart) else seq_len(nrow(dat_b))
-                                                       dat_b_sorted <- dat_b[ord_b, , drop = FALSE]
-                                                       dat_b_sorted[!duplicated(dat_b_sorted$..cluster), , drop = FALSE]
-                                                   } else {
-                                                       dat_b
-                                                   }
-
-                                                   for (z in levels_z) {
-                                                       df_b <- df_b_base
-                                                       df_b$..adj_exp <- factor(z, levels = levels(dat_adj$..adj_exp))
-                                                       mm_b <- stats::model.matrix(tt, data = df_b)
-                                                       if ('(Intercept)' %in% colnames(mm_b)) {
-                                                           mm_b <- mm_b[, -which(colnames(mm_b) == '(Intercept)'), drop = FALSE]
-                                                       }
-                                                       common_cols_b <- intersect(names(coef_b), colnames(mm_b))
-                                                       eta_b <- as.vector(mm_b[, common_cols_b, drop = FALSE] %*% coef_b[common_cols_b])
-                                                       boot_arr[b, , z] <- rowMeans(exp(-outer(h0_eval_b, exp(eta_b), '*')))
-                                                   }
-                                               }
-
-                                               for (z in levels_z) {
-                                                   adj_curves[[z]]$lower <- apply(boot_arr[, , z], 2, stats::quantile, probs = 0.025, na.rm = TRUE)
-                                                   adj_curves[[z]]$upper <- apply(boot_arr[, , z], 2, stats::quantile, probs = 0.975, na.rm = TRUE)
-                                               }
-
-                                               if (!is.null(old_seed)) {
-                                                   assign('.Random.seed', old_seed, envir = .GlobalEnv)
-                                               } else if (exists('.Random.seed', envir = .GlobalEnv, inherits = FALSE)) {
-                                                   rm('.Random.seed', envir = .GlobalEnv)
-                                               }
-                                           }
-
-                                          self$results$adjSection$adjPlot$setState(list(
-                                              curves    = adj_curves,
-                                              levels    = levels_z,
-                                              exp_var   = exp_var,
-                                              time_var  = time_var,
-                                              has_ci    = self$options$adjCI
-                                          ))
-                                       } else {
-                                           self$results$adjSection$adjPlot$setState(NULL)
-                                           self$results$insert(1, jmvcore::Notice$new(self$options, name="adjBhError",
-                                               type=jmvcore::NoticeType$WARNING,
-                                               content=jmvcore::format(.("Adjusted survival baseline hazard estimation failed: {reason}"), reason = jmvcore::extractErrorMessage(bh))))
-                                       }
-                                   } else {
-                                       self$results$adjSection$adjPlot$setState(NULL)
-                                       self$results$insert(1, jmvcore::Notice$new(self$options, name="adjFitError",
-                                           type=jmvcore::NoticeType$WARNING,
-                                           content=jmvcore::format(.("Adjusted survival curve model fitting failed: {reason}"), reason = jmvcore::extractErrorMessage(adj_fit))))
-                                   }
-                               } else {
-                                   self$results$adjSection$adjPlot$setState(NULL)
-                               }
-                           }
-                       }
-                   }
+          if (has_cluster) {
+              cluster_ids <- unique(dat_adj$..cluster)
+              n_clusters <- length(cluster_ids)
+              split_indices <- split(seq_len(nrow(dat_adj)), dat_adj$..cluster)
           } else {
-              adjSummaryTable$deleteRows()
-              self$results$adjSection$adjPlot$setState(NULL)
+              N_adj <- nrow(dat_adj)
           }
 
-          # ----------------------------------------------------
-          # 5. Time-dependent ROC Analysis
-          # ----------------------------------------------------
+          factor_levels <- levels(dat_adj$..adj_exp)
+          for (b in seq_len(B)) {
+              if (b %% 10 == 0) private$.checkpoint()
+              idx_b <- if (has_cluster) {
+                  sampled_clusters <- sample(cluster_ids, size = n_clusters, replace = TRUE)
+                  unlist(split_indices[as.character(sampled_clusters)], use.names = FALSE)
+              } else {
+                  sample(N_adj, replace = TRUE)
+              }
+              dat_b <- dat_adj[idx_b, ]
+              fit_b <- try(survival::coxph(as.formula(formula_adj), data = dat_b, x = TRUE), silent = TRUE)
+              if (inherits(fit_b, "try-error")) next
+              bh_b <- try(survival::basehaz(fit_b, centered = FALSE), silent = TRUE)
+              if (inherits(bh_b, "try-error") || nrow(bh_b) == 0) next
+
+              h0_eval_b <- stats::stepfun(bh_b$time, c(0, bh_b$hazard))(eval_times)
+              coef_b <- stats::coef(fit_b)
+              df_b_base <- private$.getCounterfactualBase(dat_b, has_cluster, has_tstart)
+
+              for (z in levels_z) {
+                  exp_eta_b <- private$.calcCounterfactualExpEta(df_b_base, z, factor_levels, tt, coef_b)
+                  boot_arr[b, , z] <- rowMeans(exp(-outer(h0_eval_b, exp_eta_b, "*")))
+              }
+          }
+
+          ci_out <- list()
+          for (z in levels_z) {
+              ci_out[[z]] <- list(
+                  lower = apply(boot_arr[, , z], 2, stats::quantile, probs = 0.025, na.rm = TRUE),
+                  upper = apply(boot_arr[, , z], 2, stats::quantile, probs = 0.975, na.rm = TRUE)
+              )
+          }
+          ci_out
+      },
+
+      .populateAdjustedSummary = function(adj_fit, bh, dat_adj, formula_adj, exp_var, levels_z, srv) {
+          adjSummaryTable <- self$results$adjSection$adjSummaryTable
+          tau <- max(dat_adj$..time, na.rm = TRUE)
+          limit_time <- self$options$kmMaxTime
+          if (!is.null(limit_time) && limit_time > 0) {
+              tau <- min(tau, limit_time)
+          }
+          adjSummaryTable$setNote("tau_note", jmvcore::format(.("Restricted mean survival time evaluated up to \u03c4 = {tau}."), tau = round(tau, 2)))
+          adjSummaryTable$setNote("weight_note", if (srv$has_tstart && !srv$has_cluster) {
+              jmvcore::.("Subject ID was not specified; all interval rows are weighted as independent observations in standardization.")
+          } else NULL)
+
+          tt <- stats::delete.response(stats::terms(adj_fit))
+          time_range <- max(dat_adj$..time, na.rm = TRUE)
+          eval_times <- sort(unique(c(0, pretty(c(0, time_range), n = 100), time_range)))
+          h0_eval <- stats::stepfun(bh$time, c(0, bh$hazard))(eval_times)
+          t_full <- c(0, bh$time)
+          h0_full <- c(0, bh$hazard)
+
+          coef_fit <- stats::coef(adj_fit)
+          df_cf_base <- private$.getCounterfactualBase(dat_adj, srv$has_cluster, srv$has_tstart)
+          factor_levels <- levels(dat_adj$..adj_exp)
+          adj_curves <- list()
+
+          for (z in levels_z) {
+              exp_eta <- private$.calcCounterfactualExpEta(df_cf_base, z, factor_levels, tt, coef_fit)
+              s_eval <- rowMeans(exp(-outer(h0_eval, exp_eta, "*")))
+              s_full <- rowMeans(exp(-outer(h0_full, exp_eta, "*")))
+
+              med_idx <- which(s_full <= 0.5)[1]
+              med_val <- if (!is.na(med_idx)) t_full[med_idx] else NA_real_
+
+              t_sub <- t_full[t_full <= tau]
+              s_sub <- s_full[t_full <= tau]
+              if (tail(t_sub, 1) < tau) {
+                  s_sub <- c(s_sub, tail(s_sub, 1))
+                  t_sub <- c(t_sub, tau)
+              }
+              rmst_val <- sum(s_sub[-length(s_sub)] * diff(t_sub))
+
+              n_z <- if (srv$has_cluster) {
+                  length(unique(dat_adj$..cluster[dat_adj$..adj_exp == z]))
+              } else {
+                  sum(dat_adj$..adj_exp == z)
+              }
+              events_z <- if (srv$has_cluster) {
+                  length(unique(dat_adj$..cluster[dat_adj$..adj_exp == z & dat_adj$..event == 1]))
+              } else {
+                  sum(dat_adj$..event[dat_adj$..adj_exp == z] == 1)
+              }
+
+              adjSummaryTable$addRow(rowKey = as.character(z), values = list(
+                  group  = as.character(z),
+                  n      = as.integer(n_z),
+                  events = as.integer(events_z),
+                  median = med_val,
+                  rmst   = rmst_val
+              ))
+              adj_curves[[z]] <- list(times = eval_times, surv = s_eval, lower = NULL, upper = NULL)
+          }
+
+          adjSummaryTable$setNote("cluster_note", if (srv$has_cluster) jmvcore::.("Sample size (n) and events count unique subjects.") else NULL)
+
+          if (self$options$adjCI) {
+              ci_list <- private$.computeAdjBootCi(dat_adj, formula_adj, tt, eval_times, levels_z, srv$has_cluster, srv$has_tstart)
+              for (z in levels_z) {
+                  adj_curves[[z]]$lower <- ci_list[[z]]$lower
+                  adj_curves[[z]]$upper <- ci_list[[z]]$upper
+              }
+          }
+
+          self$results$adjSection$adjPlot$setState(list(
+              curves   = adj_curves,
+              levels   = levels_z,
+              exp_var  = exp_var,
+              time_var = srv$time_var,
+              has_ci   = self$options$adjCI
+          ))
+      },
+
+      .runAdjustedSurvivalSection = function(dat, srv) {
+          adjSummaryTable <- self$results$adjSection$adjSummaryTable
+          if (!self$options$showAdjCurves) {
+              adjSummaryTable$deleteRows()
+              self$results$adjSection$adjPlot$setState(NULL)
+              return()
+          }
+
+          exp_var <- self$options$adjExposure
+          if (is.null(exp_var) || exp_var == "") exp_var <- srv$group_var
+
+          adjSummaryTable$deleteRows()
+          adjSummaryTable$setNote("firth_na_note", if (isTRUE(self$options$coxFirth)) {
+              jmvcore::.("Firth's penalized likelihood is not applicable to adjusted survival curves; standard Cox regression was used.")
+          } else NULL)
+
+          if (is.null(exp_var) || exp_var == "" || !(exp_var %in% names(dat))) {
+              adjSummaryTable$setNote("exp_warn", .("Please select a Grouping Variable or Exposure Variable to compute adjusted survival curves."))
+              self$results$adjSection$adjPlot$setState(NULL)
+              return()
+          }
+
+          exp_col <- dat[[exp_var]]
+          if (!is.factor(exp_col) && length(unique(stats::na.omit(exp_col))) > 10) {
+              adjSummaryTable$setNote("exp_warn", .("The selected exposure variable must be categorical or have 10 or fewer distinct values."))
+              self$results$adjSection$adjPlot$setState(NULL)
+              return()
+          }
+
+          adjSummaryTable$setNote("exp_warn", NULL)
+          dat$..adj_exp <- as.factor(exp_col)
+          levels_z <- levels(dat$..adj_exp)
+          levels_z <- levels_z[levels_z %in% unique(as.character(stats::na.omit(dat$..adj_exp)))]
+          if (length(levels_z) < 2) {
+              adjSummaryTable$setNote("exp_warn", .("The exposure variable must have at least two distinct levels."))
+              self$results$adjSection$adjPlot$setState(NULL)
+              return()
+          }
+
+          adj_covs <- srv$covs[srv$covs != exp_var]
+          adj_terms <- c("..adj_exp")
+          if (length(adj_covs) > 0) {
+              for (i in seq_along(adj_covs)) {
+                  c_val <- dat[[adj_covs[i]]]
+                  term_name <- paste0("..adj_cov_", i, "_")
+                  dat[[term_name]] <- if (is.factor(c_val) || is.character(c_val)) as.factor(c_val) else as.numeric(c_val)
+                  adj_terms <- c(adj_terms, term_name)
+              }
+          }
+
+          cols_needed <- c("..time", "..event", adj_terms)
+          if (srv$has_tstart) cols_needed <- c(cols_needed, "..tstart")
+          dat_adj <- dat[stats::complete.cases(dat[, cols_needed, drop = FALSE]), ]
+          if (nrow(dat_adj) == 0) {
+              self$results$adjSection$adjPlot$setState(NULL)
+              return()
+          }
+
+          surv_adj_str <- if (srv$has_tstart) "survival::Surv(..tstart, ..time, ..event)" else "survival::Surv(..time, ..event)"
+          formula_adj <- paste(surv_adj_str, "~", paste(adj_terms, collapse = " + "))
+          adj_fit <- try(survival::coxph(as.formula(formula_adj), data = dat_adj, x = TRUE), silent = TRUE)
+          if (inherits(adj_fit, "try-error")) {
+              self$results$adjSection$adjPlot$setState(NULL)
+              self$results$insert(1, jmvcore::Notice$new(self$options, name="adjFitError",
+                  type=jmvcore::NoticeType$WARNING,
+                  content=jmvcore::format(.("Adjusted survival curve model fitting failed: {reason}"), reason = jmvcore::extractErrorMessage(adj_fit))))
+              return()
+          }
+
+          bh <- try(survival::basehaz(adj_fit, centered = FALSE), silent = TRUE)
+          if (inherits(bh, "try-error") || nrow(bh) == 0) {
+              self$results$adjSection$adjPlot$setState(NULL)
+              self$results$insert(1, jmvcore::Notice$new(self$options, name="adjBhError",
+                  type=jmvcore::NoticeType$WARNING,
+                  content=jmvcore::format(.("Adjusted survival baseline hazard estimation failed: {reason}"), reason = jmvcore::extractErrorMessage(bh))))
+              return()
+          }
+
+          private$.populateAdjustedSummary(adj_fit, bh, dat_adj, formula_adj, exp_var, levels_z, srv)
+      },
+
+      .computeRocThreshCi = function(roc_obj, cutoff, ci_width) {
+          if (!self$options$rocCI || is.null(cutoff) || is.na(cutoff)) return(NULL)
+          old_seed <- if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) get(".Random.seed", envir = .GlobalEnv) else NULL
+          on.exit({
+              if (!is.null(old_seed)) {
+                  assign(".Random.seed", old_seed, envir = .GlobalEnv)
+              } else if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) {
+                  rm(".Random.seed", envir = .GlobalEnv)
+              }
+          }, add = TRUE)
+          set.seed(42)
+          roc_ci <- try(pROC::ci.thresholds(roc_obj, thresholds = cutoff, conf.level = ci_width, boot.n = 500), silent = TRUE)
+          if (inherits(roc_ci, "try-error")) NULL else roc_ci
+      },
+
+      .slimRocStateEntry = function(roc_obj, roc_ci, pred, roc_time, cutoff) {
+          roc_slim <- roc_obj
+          for (k in c("cases", "controls", "predictor", "response", "original.predictor", "original.response", "call", "fun.sesp")) {
+              roc_slim[[k]] <- NULL
+          }
+          roc_slim$ci <- NULL
+          if (!is.null(roc_slim$auc)) {
+              attr(roc_slim$auc, "roc") <- NULL
+          }
+          roc_ci_slim <- roc_ci
+          if (!is.null(roc_ci_slim)) {
+              attr(roc_ci_slim, "roc") <- roc_slim
+          }
+          list(roc = roc_slim, pred = pred, time = roc_time, cutoff = cutoff, ci = roc_ci_slim)
+      },
+
+      .runTimeDepRocSection = function(dat, srv) {
           roc_preds <- self$options$rocPredictors
-          if (self$options$showRoc && length(roc_preds) > 0) {
-              rocTable <- self$results$rocSection$rocTable
-              roc_time <- as.numeric(self$options$rocTime)
-
+          rocTable <- self$results$rocSection$rocTable
+          if (!self$options$showRoc || length(roc_preds) == 0) {
               rocTable$deleteRows()
-              roc_plot_list <- list()
+              self$results$rocSection$rocPlot$setState(NULL)
+              return()
+          }
 
-              # Data check
-              cols_to_check_roc <- c('..time', '..event', roc_preds)
-              if (has_cluster) cols_to_check_roc <- c(cols_to_check_roc, '..cluster')
-              if (has_tstart) cols_to_check_roc <- c(cols_to_check_roc, '..tstart')
-              dat_roc <- dat[stats::complete.cases(dat[, cols_to_check_roc, drop=FALSE]), ]
+          roc_time <- as.numeric(self$options$rocTime)
+          rocTable$deleteRows()
+          roc_plot_list <- list()
 
-              if (nrow(dat_roc) > 0) {
-                  if (has_cluster) {
-                      ord_idx <- if (has_tstart) order(dat_roc$..tstart) else seq_len(nrow(dat_roc))
-                      dat_roc_ord <- dat_roc[ord_idx, ]
-                      split_subj <- split(dat_roc_ord, dat_roc_ord$..cluster)
+          cols_to_check_roc <- c("..time", "..event", roc_preds)
+          if (srv$has_cluster) cols_to_check_roc <- c(cols_to_check_roc, "..cluster")
+          if (srv$has_tstart) cols_to_check_roc <- c(cols_to_check_roc, "..tstart")
+          dat_roc <- dat[stats::complete.cases(dat[, cols_to_check_roc, drop = FALSE]), ]
 
-                      subj_status <- vapply(split_subj, function(df_s) {
-                          if (any(df_s$..event == 1 & df_s$..time <= roc_time)) {
-                              1L
-                          } else if (max(df_s$..time) > roc_time) {
-                              0L
-                          } else {
-                              NA_integer_
-                          }
-                      }, integer(1))
+          if (nrow(dat_roc) > 0) {
+              if (srv$has_cluster) {
+                  ord_idx <- if (srv$has_tstart) order(dat_roc$..tstart) else seq_len(nrow(dat_roc))
+                  dat_roc_ord <- dat_roc[ord_idx, ]
+                  split_subj <- split(dat_roc_ord, dat_roc_ord$..cluster)
+                  subj_status <- vapply(split_subj, function(df_s) {
+                      if (any(df_s$..event == 1 & df_s$..time <= roc_time)) 1L
+                      else if (max(df_s$..time) > roc_time) 0L
+                      else NA_integer_
+                  }, integer(1))
+                  rocTable$setNote("cluster_note", jmvcore::format(
+                      .("Multi-row data collapsed to unique subjects based on '{subjectId}' with baseline marker values."),
+                      subjectId = srv$subject_id_var
+                  ))
+              } else {
+                  rocTable$setNote("cluster_note", NULL)
+              }
 
-                      rocTable$setNote('cluster_note', jmvcore::format(
-                          .("Multi-row data collapsed to unique subjects based on '{subjectId}' with baseline marker values."),
-                          subjectId = subject_id_var
-                      ))
+              ci_width <- self$options$rocWidth / 100
+              for (pred in roc_preds) {
+                  private$.checkpoint()
+                  if (srv$has_cluster) {
+                      sub_pred_all <- vapply(split_subj, function(df_s) as.numeric(df_s[[pred]][1]), numeric(1))
+                      valid_idx <- !is.na(subj_status) & !is.na(sub_pred_all)
+                      sub_class <- subj_status[valid_idx]
+                      sub_pred <- sub_pred_all[valid_idx]
                   } else {
-                      rocTable$setNote('cluster_note', NULL)
+                      pred_col <- dat_roc[[pred]]
+                      class_val <- rep(NA_integer_, nrow(dat_roc))
+                      class_val[dat_roc$..time <= roc_time & dat_roc$..event == 1] <- 1L
+                      class_val[dat_roc$..time > roc_time] <- 0L
+                      valid_idx <- !is.na(class_val) & !is.na(pred_col)
+                      sub_class <- class_val[valid_idx]
+                      sub_pred <- pred_col[valid_idx]
                   }
 
-                  for (pred in roc_preds) {
-                      private$.checkpoint()
-                      if (has_cluster) {
-                          sub_pred_all <- vapply(split_subj, function(df_s) as.numeric(df_s[[pred]][1]), numeric(1))
-                          valid_idx <- !is.na(subj_status) & !is.na(sub_pred_all)
-                          sub_class <- subj_status[valid_idx]
-                          sub_pred  <- sub_pred_all[valid_idx]
+                  if (sum(sub_class == 1) < 1 || sum(sub_class == 0) < 1) next
+                  roc_obj <- try(pROC::roc(response = sub_class, predictor = sub_pred, levels = c(0, 1), direction = "<", quiet = TRUE), silent = TRUE)
+                  if (inherits(roc_obj, "try-error")) next
+
+                  auc_ci <- try(pROC::ci.auc(roc_obj, conf.level = ci_width), silent = TRUE)
+                  auc_lower <- if (inherits(auc_ci, "try-error")) NA else auc_ci[1]
+                  auc_upper <- if (inherits(auc_ci, "try-error")) NA else auc_ci[3]
+
+                  coords <- try(pROC::coords(roc_obj, "best", best.method = "youden",
+                                             ret = c("threshold", "sensitivity", "specificity")), silent = TRUE)
+                  cutoff <- NA; se <- NA; sp <- NA
+                  if (!is.null(coords) && !inherits(coords, "try-error")) {
+                      if (is.data.frame(coords) || is.matrix(coords)) {
+                          cutoff <- as.numeric(coords[1, "threshold"])
+                          se     <- as.numeric(coords[1, "sensitivity"])
+                          sp     <- as.numeric(coords[1, "specificity"])
                       } else {
-                          pred_col <- dat_roc[[pred]]
-                          time_col <- dat_roc$..time
-                          ev_col   <- dat_roc$..event
-
-                          class_val <- rep(NA_integer_, length(time_col))
-                          # Case: Event occurred at or before t
-                          class_val[time_col <= roc_time & ev_col == 1] <- 1L
-                          # Control: Survived past t
-                          class_val[time_col > roc_time] <- 0L
-
-                          valid_idx <- !is.na(class_val) & !is.na(pred_col)
-                          sub_class <- class_val[valid_idx]
-                          sub_pred  <- pred_col[valid_idx]
-                      }
-
-                      if (sum(sub_class == 1) >= 1 && sum(sub_class == 0) >= 1) {
-                          roc_obj <- try(pROC::roc(response = sub_class, predictor = sub_pred, levels = c(0, 1), direction = '<', quiet = TRUE), silent = TRUE)
-                          if (!inherits(roc_obj, 'try-error')) {
-                              ci_width <- self$options$rocWidth / 100
-                              auc_ci <- try(pROC::ci.auc(roc_obj, conf.level = ci_width), silent = TRUE)
-                              auc_lower <- if (inherits(auc_ci, 'try-error')) NA else auc_ci[1]
-                              auc_upper <- if (inherits(auc_ci, 'try-error')) NA else auc_ci[3]
-
-                              coords <- try(pROC::coords(roc_obj, 'best', best.method = 'youden',
-                                                         ret = c('threshold', 'sensitivity', 'specificity')), silent = TRUE)
-
-                              cutoff <- NA; se <- NA; sp <- NA
-                              if (!is.null(coords) && !inherits(coords, "try-error")) {
-                                  if (is.data.frame(coords) || is.matrix(coords)) {
-                                      cutoff <- as.numeric(coords[1, "threshold"])
-                                      se     <- as.numeric(coords[1, "sensitivity"])
-                                      sp     <- as.numeric(coords[1, "specificity"])
-                                  } else {
-                                      cutoff <- as.numeric(coords["threshold"])
-                                      se     <- as.numeric(coords["sensitivity"])
-                                      sp     <- as.numeric(coords["specificity"])
-                                  }
-                              }
-
-                              # Precompute threshold CI if requested, with fixed seed for reproducibility
-                              roc_ci <- NULL
-                              if (self$options$rocCI && !is.null(cutoff) && !is.na(cutoff)) {
-                                  old_seed <- if (exists('.Random.seed', envir = .GlobalEnv, inherits = FALSE)) get('.Random.seed', envir = .GlobalEnv) else NULL
-                                  set.seed(42)
-                                  roc_ci <- try(pROC::ci.thresholds(roc_obj, thresholds = cutoff, conf.level = ci_width, boot.n = 500), silent = TRUE)
-                                  if (!is.null(old_seed)) {
-                                      assign('.Random.seed', old_seed, envir = .GlobalEnv)
-                                  } else if (exists('.Random.seed', envir = .GlobalEnv, inherits = FALSE)) {
-                                      rm('.Random.seed', envir = .GlobalEnv)
-                                  }
-                                  if (inherits(roc_ci, "try-error")) roc_ci <- NULL
-                              }
-                              roc_obj$ci <- roc_ci
-
-                              rocTable$addRow(rowKey=pred, values=list(
-                                  predictor = pred,
-                                  time      = roc_time,
-                                  auc       = as.numeric(roc_obj$auc),
-                                  aucLower  = auc_lower,
-                                  aucUpper  = auc_upper,
-                                  cutoff    = cutoff,
-                                  se        = se,
-                                  sp        = sp
-                              ))
-
-                              roc_plot_list[[pred]] <- list(
-                                  roc    = roc_obj,
-                                  pred   = pred,
-                                  time   = roc_time,
-                                  cutoff = cutoff,
-                                  ci     = roc_ci
-                              )
-                          }
+                          cutoff <- as.numeric(coords["threshold"])
+                          se     <- as.numeric(coords["sensitivity"])
+                          sp     <- as.numeric(coords["specificity"])
                       }
                   }
-                  if (self$options$rocPlot) {
-                      self$results$rocSection$rocPlot$setState(roc_plot_list)
-                  } else {
-                      self$results$rocSection$rocPlot$setState(NULL)
-                  }
-              } else {
-                  self$results$rocSection$rocPlot$setState(NULL)
+
+                  roc_ci <- private$.computeRocThreshCi(roc_obj, cutoff, ci_width)
+                  roc_obj$ci <- roc_ci
+
+                  rocTable$addRow(rowKey = pred, values = list(
+                      predictor = pred,
+                      time      = roc_time,
+                      auc       = as.numeric(roc_obj$auc),
+                      aucLower  = auc_lower,
+                      aucUpper  = auc_upper,
+                      cutoff    = cutoff,
+                      se        = se,
+                      sp        = sp
+                  ))
+                  roc_plot_list[[pred]] <- private$.slimRocStateEntry(roc_obj, roc_ci, pred, roc_time, cutoff)
               }
 
-              # Set warning note if table is empty
-              if (self$results$rocSection$rocTable$rowCount == 0) {
-                  self$results$rocSection$rocTable$setNote('empty_warning',
-                      .('Not enough events or survivors at the selected analysis time point t to perform ROC analysis.'))
-              } else {
-                  self$results$rocSection$rocTable$setNote('empty_warning', NULL)
-              }
+              self$results$rocSection$rocPlot$setState(if (self$options$rocPlot) roc_plot_list else NULL)
           } else {
-              self$results$rocSection$rocTable$deleteRows()
               self$results$rocSection$rocPlot$setState(NULL)
           }
 
-          # ----------------------------------------------------
-          # 6. Competing Risks Analysis
-          # ----------------------------------------------------
-          if (self$options$showCompRisks) {
-              private$.runCompetingRisks(dat, time_var, tstart_var, status_var, subject_id_var, group_var, covs, has_tstart, has_cluster)
-          } else {
-              self$results$compRisksSection$cifSummaryTable$deleteRows()
-              self$results$compRisksSection$cifPlot$setState(NULL)
-              self$results$compRisksSection$grayTestTable$deleteRows()
-              self$results$compRisksSection$fineGrayTable$deleteRows()
-          }
+          rocTable$setNote("empty_warning", if (rocTable$rowCount == 0) {
+              .("Not enough events or survivors at the selected analysis time point t to perform ROC analysis.")
+          } else NULL)
+      },
+
+      .clearCompRisksResults = function() {
+          self$results$compRisksSection$cifSummaryTable$deleteRows()
+          self$results$compRisksSection$cifPlot$setState(NULL)
+          self$results$compRisksSection$grayTestTable$deleteRows()
+          self$results$compRisksSection$fineGrayTable$deleteRows()
       },
 
       .kmPlot = function(image, ggtheme, theme, ...) {
@@ -1489,8 +1388,7 @@ mSRVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
           }
       },
 
-      .runCompetingRisks = function(dat, time_var, tstart_var, status_var, subject_id_var, group_var, covs, has_tstart, has_cluster) {
-          status_col <- dat[[status_var]]
+      .resolveCompRisksLevels = function(status_col) {
           if (is.character(status_col)) {
               status_col <- as.factor(status_col)
           }
@@ -1499,26 +1397,20 @@ mSRVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
           unique_vals_chr <- as.character(unique_vals)
 
           if (length(unique_vals_chr) < 2) {
-              self$results$compRisksSection$cifSummaryTable$deleteRows()
-              self$results$compRisksSection$cifPlot$setState(NULL)
-              self$results$compRisksSection$grayTestTable$deleteRows()
-              self$results$compRisksSection$fineGrayTable$deleteRows()
+              private$.clearCompRisksResults()
               self$results$insert(1, jmvcore::Notice$new(self$options, name="compRisksStatusLevels",
                   type=jmvcore::NoticeType$WARNING,
                   content=jmvcore::.("Status variable must have at least two distinct values for Competing Risks analysis.")))
-              return()
+              return(list(ok = FALSE))
           }
 
-          comp_censor_opt  <- self$options$compCensor
-          comp_event_opt   <- self$options$compEvent
-
+          comp_censor_opt <- self$options$compCensor
+          comp_event_opt <- self$options$compEvent
           censor_val <- if (!is.null(comp_censor_opt) && comp_censor_opt != "") as.character(comp_censor_opt) else NULL
-          event_val  <- if (!is.null(comp_event_opt) && comp_event_opt != "") as.character(comp_event_opt) else NULL
+          event_val <- if (!is.null(comp_event_opt) && comp_event_opt != "") as.character(comp_event_opt) else NULL
 
-          # If levels are not set or both selectors defaulted to the same level (standard jamovi LevelSelector initial behavior)
           if (is.null(censor_val) || is.null(event_val) || censor_val == event_val ||
               !(censor_val %in% unique_vals_chr) || !(event_val %in% unique_vals_chr)) {
-
               auto_event <- if (!is.null(self$options$statusEvent) && self$options$statusEvent != "" && as.character(self$options$statusEvent) %in% unique_vals_chr) {
                   as.character(self$options$statusEvent)
               } else if (length(unique_vals_chr) >= 2) {
@@ -1536,21 +1428,24 @@ mSRVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                       content=jmvcore::format(.("Competing risks levels were automatically assigned: Event of interest = '{event}', Censored level = '{censor}'."),
                                               event = event_val, censor = censor_val)))
               } else {
-                  self$results$compRisksSection$cifSummaryTable$deleteRows()
-                  self$results$compRisksSection$cifPlot$setState(NULL)
-                  self$results$compRisksSection$grayTestTable$deleteRows()
-                  self$results$compRisksSection$fineGrayTable$deleteRows()
+                  private$.clearCompRisksResults()
                   self$results$insert(1, jmvcore::Notice$new(self$options, name="compRisksLevelNotice",
                       type=jmvcore::NoticeType$WARNING,
                       content=jmvcore::.("Choose different levels for the censoring code and the event of interest.")))
-                  return()
+                  return(list(ok = FALSE))
               }
           }
 
-          # Competing event levels
-          comp_vals <- setdiff(unique_vals_chr, c(as.character(censor_val), as.character(event_val)))
+          list(
+              ok = TRUE,
+              status_col = status_col,
+              censor_val = censor_val,
+              event_val = event_val,
+              comp_vals = setdiff(unique_vals_chr, c(as.character(censor_val), as.character(event_val)))
+          )
+      },
 
-          # Recode status into factor: "censor", event_val, comp_vals
+      .recodeCompRisksStatus = function(status_col, censor_val, event_val, comp_vals) {
           status_chr <- as.character(status_col)
           event_coded <- character(length(status_chr))
           is_censor <- status_chr == as.character(censor_val)
@@ -1563,356 +1458,289 @@ mSRVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
           }
           event_coded[!is_censor & !is_event & !(status_chr %in% comp_vals)] <- NA_character_
 
-          all_levels <- c("censor", as.character(event_val), comp_vals)
-          event_factor <- factor(event_coded, levels = all_levels)
-          dat$..comp_event <- event_factor
+          factor(event_coded, levels = c("censor", as.character(event_val), comp_vals))
+      },
 
+      .populateCifTable = function(cif_fit, dat_comp, causes, comp_vals) {
+          cifTable <- self$results$compRisksSection$cifSummaryTable
+          cifTable$deleteRows()
+          if (!self$options$showCifTable || inherits(cif_fit, "try-error")) return()
+
+          limit_time <- self$options$kmMaxTime
+          has_limit <- !is.null(limit_time) && length(limit_time) > 0 && as.numeric(limit_time) > 0
+          t_eval <- if (has_limit) as.numeric(limit_time) else max(dat_comp$..time, na.rm = TRUE)
+
+          cifTable$setNote("single_cause", if (length(comp_vals) == 0) {
+              .("Status variable has only one event type; cumulative incidence is equal to 1 – KM survival.")
+          } else NULL)
+
+          extract_at_eval <- function(abs_indices, st_times, col_idx) {
+              idx_match <- which(st_times <= t_eval)
+              if (length(idx_match) == 0) {
+                  return(list(cif = 0, se = 0, lower = 0, upper = 0))
+              }
+              best_idx <- abs_indices[max(idx_match)]
+              list(
+                  cif   = cif_fit$pstate[best_idx, col_idx],
+                  se    = cif_fit$std.err[best_idx, col_idx],
+                  lower = if (!is.null(cif_fit$lower)) cif_fit$lower[best_idx, col_idx] else NA_real_,
+                  upper = if (!is.null(cif_fit$upper)) cif_fit$upper[best_idx, col_idx] else NA_real_
+              )
+          }
+
+          for (cause in causes) {
+              col_idx <- which(cif_fit$states == cause)
+              if (length(col_idx) == 0) next
+
+              if (!is.null(cif_fit$strata)) {
+                  strata_names <- names(cif_fit$strata)
+                  strata_ends <- cumsum(cif_fit$strata)
+                  strata_starts <- c(1, strata_ends[-length(strata_ends)] + 1)
+
+                  for (si in seq_along(strata_names)) {
+                      grp_name <- gsub("^.*=", "", strata_names[si])
+                      st_range <- strata_starts[si]:strata_ends[si]
+                      vals <- extract_at_eval(st_range, cif_fit$time[st_range], col_idx)
+                      n_ev <- sum(dat_comp$..comp_event == cause & dat_comp$..group == grp_name, na.rm = TRUE)
+                      cifTable$addRow(rowKey = paste0(cause, "_", grp_name), values = list(
+                          group = grp_name, cause = cause,
+                          n = as.integer(cif_fit$n[si]), events = as.integer(n_ev),
+                          cif = vals$cif, se = vals$se, lower = vals$lower, upper = vals$upper
+                      ))
+                  }
+              } else {
+                  abs_indices <- seq_along(cif_fit$time)
+                  vals <- extract_at_eval(abs_indices, cif_fit$time, col_idx)
+                  n_ev <- sum(dat_comp$..comp_event == cause, na.rm = TRUE)
+                  cifTable$addRow(rowKey = paste0(cause, "_All"), values = list(
+                      group = jmvcore::.("All"), cause = cause,
+                      n = as.integer(sum(cif_fit$n)), events = as.integer(n_ev),
+                      cif = vals$cif, se = vals$se, lower = vals$lower, upper = vals$upper
+                  ))
+              }
+          }
+      },
+
+      .populateCifPlot = function(cif_fit, causes, group_var, time_var) {
+          if (!self$options$showCifPlot || inherits(cif_fit, "try-error")) {
+              self$results$compRisksSection$cifPlot$setState(NULL)
+              return()
+          }
+
+          states <- cif_fit$states
+          clean_strata <- if (!is.null(cif_fit$strata)) {
+              gsub("^.*=", "", rep(names(cif_fit$strata), cif_fit$strata))
+          } else {
+              rep("All", length(cif_fit$time))
+          }
+
+          plot_rows <- list()
+          for (st in causes) {
+              col_idx <- which(states == st)
+              if (length(col_idx) == 0) next
+              plot_rows[[st]] <- data.frame(
+                  time  = cif_fit$time,
+                  cif   = cif_fit$pstate[, col_idx],
+                  lower = if (!is.null(cif_fit$lower)) cif_fit$lower[, col_idx] else NA_real_,
+                  upper = if (!is.null(cif_fit$upper)) cif_fit$upper[, col_idx] else NA_real_,
+                  cause = st,
+                  group = clean_strata,
+                  stringsAsFactors = FALSE
+              )
+          }
+
+          if (length(plot_rows) == 0) {
+              self$results$compRisksSection$cifPlot$setState(NULL)
+              return()
+          }
+
+          plot_data <- do.call(rbind, plot_rows)
+          zero_rows <- expand.grid(time = 0, cause = causes, group = unique(clean_strata), stringsAsFactors = FALSE)
+          zero_rows$cif <- 0
+          zero_rows$lower <- 0
+          zero_rows$upper <- 0
+
+          full_plot_data <- rbind(zero_rows, plot_data)
+          full_plot_data <- full_plot_data[order(full_plot_data$cause, full_plot_data$group, full_plot_data$time), ]
+          self$results$compRisksSection$cifPlot$setState(list(
+              plot_data = full_plot_data, causes = causes, group_var = group_var, time_var = time_var
+          ))
+      },
+
+      .populateGraysTestTable = function(dat_comp, causes, group_var, has_tstart) {
+          grayTable <- self$results$compRisksSection$grayTestTable
+          grayTable$deleteRows()
+          if (!self$options$showGrayTest) return()
+
+          if (has_tstart) {
+              grayTable$setNote("tstart_note", .("Gray's test is not supported for counting-process / delayed entry data (start time specified)."))
+              return()
+          }
+          grayTable$setNote("tstart_note", NULL)
+
+          if (is.null(group_var)) {
+              grayTable$setNote("no_grp", .("A grouping variable with at least 2 levels is required for Gray's test."))
+              return()
+          }
+          if (length(unique(stats::na.omit(dat_comp$..group))) < 2) {
+              grayTable$setNote("few_grp", .("Grouping variable must have at least 2 levels for Gray's test."))
+              return()
+          }
+          grayTable$setNote("no_grp", NULL)
+          grayTable$setNote("few_grp", NULL)
+
+          for (cause in causes) {
+              status_012 <- ifelse(dat_comp$..comp_event == cause, 1L,
+                            ifelse(dat_comp$..comp_event == "censor", 0L, 2L))
+              gt <- private$.graysTest(dat_comp$..time, status_012, dat_comp$..group)
+              grayTable$addRow(rowKey = as.character(cause), values = list(
+                  cause = as.character(cause), stat = gt$statistic, df = gt$df, p = gt$p.value
+              ))
+          }
+      },
+
+      .populateFineGrayTable = function(dat_comp, event_val, group_var, covs, has_tstart, has_cluster, subject_id_var) {
+          fgTable <- self$results$compRisksSection$fineGrayTable
+          fgTable$deleteRows()
+          if (!self$options$showFineGray) return()
+
+          pred_info <- private$.buildPredictorVars(dat_comp, group_var, covs)
+          dat_comp <- pred_info$dat
+          terms <- pred_info$terms
+          if (length(terms) == 0) {
+              fgTable$setNote("no_preds", .("At least one predictor (group or covariate) is required for Fine-Gray regression."))
+              return()
+          }
+          fgTable$setNote("no_preds", NULL)
+
+          target_etype <- as.character(event_val)
+          if (sum(dat_comp$..comp_event == target_etype, na.rm = TRUE) == 0) {
+              fgTable$setNote("no_events", .("No events of the target cause observed for Fine-Gray regression."))
+              return()
+          }
+          fgTable$setNote("no_events", NULL)
+
+          if (has_tstart && !has_cluster) {
+              fg_warn_msg <- .("Fine-Gray regression with Entry time (left-truncation) was run without Subject ID. Each interval row is treated as an independent subject in the censoring distribution; specify Subject ID for longitudinal multi-row subjects.")
+              if (!("fgEntryNoIdWarn" %in% names(self$results))) {
+                  self$results$insert(1, jmvcore::Notice$new(self$options,
+                      name = "fgEntryNoIdWarn", type = jmvcore::NoticeType$WARNING, content = fg_warn_msg))
+              } else {
+                  self$results$get("fgEntryNoIdWarn")$setContent(fg_warn_msg)
+              }
+          }
+
+          fg_vars <- c("..time", "..comp_event", terms)
+          if (has_tstart) fg_vars <- c(fg_vars, "..tstart")
+          if (has_cluster) fg_vars <- c(fg_vars, "..cluster")
+          dat_fg <- stats::na.omit(dat_comp[, fg_vars, drop = FALSE])
+          dat_fg$..subjid <- if (has_cluster) dat_fg$..cluster else seq_len(nrow(dat_fg))
+
+          surv_fg_str <- if (has_tstart) "survival::Surv(..tstart, ..time, ..comp_event)" else "survival::Surv(..time, ..comp_event)"
+          fg_formula <- stats::as.formula(paste(surv_fg_str, "~", paste(c(terms, "..subjid"), collapse = " + ")))
+          pdata <- try(survival::finegray(fg_formula, data = dat_fg, etype = target_etype, id = ..subjid), silent = TRUE)
+          if (inherits(pdata, "try-error")) {
+              self$results$insert(1, jmvcore::Notice$new(self$options, name="finegrayError",
+                  type=jmvcore::NoticeType$WARNING,
+                  content=jmvcore::format(.("Data weighting for Fine-Gray model failed: {reason}"), reason = jmvcore::extractErrorMessage(pdata))))
+              return()
+          }
+
+          cox_formula <- stats::as.formula(paste("survival::Surv(fgstart, fgstop, fgstatus) ~", paste(terms, collapse = " + ")))
+          fg_fit <- try(survival::coxph(cox_formula, weight = fgwt, data = pdata, id = ..subjid), silent = TRUE)
+          if (inherits(fg_fit, "try-error")) {
+              self$results$insert(1, jmvcore::Notice$new(self$options, name="fgFitError",
+                  type=jmvcore::NoticeType$WARNING,
+                  content=jmvcore::format(.("Fine-Gray model fitting failed to converge: {reason}"), reason = jmvcore::extractErrorMessage(fg_fit))))
+              return()
+          }
+
+          s_fg <- summary(fg_fit)
+          coef_mat <- s_fg$coefficients
+          conf_mat <- s_fg$conf.int
+          se_col <- if ("robust se" %in% colnames(coef_mat)) "robust se" else if ("se(coef)" %in% colnames(coef_mat)) "se(coef)" else 2
+          z_col <- if ("z" %in% colnames(coef_mat)) "z" else if ("t" %in% colnames(coef_mat)) "t" else 3
+          p_col <- if ("Pr(>|z|)" %in% colnames(coef_mat)) "Pr(>|z|)" else if ("Pr(>|t|)" %in% colnames(coef_mat)) "Pr(>|t|)" else ncol(coef_mat)
+
+          for (i in seq_len(nrow(coef_mat))) {
+              row_v <- rownames(coef_mat)[i]
+              shr_lower <- if ("lower .95" %in% colnames(conf_mat)) conf_mat[i, "lower .95"] else conf_mat[i, 3]
+              shr_upper <- if ("upper .95" %in% colnames(conf_mat)) conf_mat[i, "upper .95"] else conf_mat[i, 4]
+              fgTable$addRow(rowKey = row_v, values = list(
+                  var      = private$.cleanModelVarName(row_v, group_var, covs),
+                  coef     = as.numeric(coef_mat[i, "coef"]),
+                  se       = as.numeric(coef_mat[i, se_col]),
+                  z        = as.numeric(coef_mat[i, z_col]),
+                  p        = as.numeric(coef_mat[i, p_col]),
+                  shr      = as.numeric(conf_mat[i, "exp(coef)"]),
+                  shrLower = as.numeric(shr_lower),
+                  shrUpper = as.numeric(shr_upper)
+              ))
+          }
+
+          fgTable$setNote("cluster_note", if (has_cluster) {
+              jmvcore::format(.("Standard errors and confidence intervals are adjusted for clustering by {var} (Huber-White robust sandwich estimator)."), var = subject_id_var)
+          } else if (has_tstart) {
+              jmvcore::.("Standard errors and confidence intervals are computed using the Huber-White robust sandwich estimator per interval (Subject ID was not specified).")
+          } else {
+              jmvcore::.("Standard errors and confidence intervals are computed using the Huber-White robust sandwich estimator grouped by subject.")
+          })
+          fgTable$setNote("firth_na_note", if (isTRUE(self$options$coxFirth)) {
+              jmvcore::.("Firth's penalized likelihood is not applicable to Fine-Gray competing risks models; standard subdistribution hazard regression was used.")
+          } else NULL)
+          fgTable$setNote("cp_note", if (has_tstart) jmvcore::.("Counting process formulation with left-truncation (tstart, elapsed).") else NULL)
+
+          if (!is.null(s_fg$waldtest)) {
+              fgTable$setNote("wald_note", jmvcore::format(
+                  .("Model fit (Wald test): \u03c7\u00b2 = {stat}, df = {df}, p = {p}; Events of interest = {nev}"),
+                  stat = sprintf("%.2f", s_fg$waldtest["test"]),
+                  df = as.integer(s_fg$waldtest["df"]),
+                  p = format.pval(s_fg$waldtest["pvalue"], eps = 0.001),
+                  nev = s_fg$nevent
+              ))
+          }
+      },
+
+      .runCompetingRisks = function(dat, time_var, tstart_var, status_var, subject_id_var, group_var, covs, has_tstart, has_cluster) {
+          lvls <- private$.resolveCompRisksLevels(dat[[status_var]])
+          if (!isTRUE(lvls$ok)) return()
+
+          dat$..comp_event <- private$.recodeCompRisksStatus(lvls$status_col, lvls$censor_val, lvls$event_val, lvls$comp_vals)
           if (!is.null(group_var)) {
               dat$..group <- as.factor(dat[[group_var]])
           }
 
-          # Prepare valid data subset
           valid_comp <- !is.na(dat$..time) & !is.na(dat$..comp_event)
           if (has_tstart) valid_comp <- valid_comp & !is.na(dat$..tstart)
           if (has_cluster) valid_comp <- valid_comp & !is.na(dat$..cluster)
-          if (!is.null(group_var)) {
-              valid_comp <- valid_comp & !is.na(dat$..group)
-          }
+          if (!is.null(group_var)) valid_comp <- valid_comp & !is.na(dat$..group)
           dat_comp <- dat[valid_comp, ]
           if (nrow(dat_comp) == 0) return()
 
-          # Fit Aalen-Johansen CIF via survival::survfit
           surv_comp_str <- if (has_tstart) "survival::Surv(..tstart, ..time, ..comp_event)" else "survival::Surv(..time, ..comp_event)"
-          if (!is.null(group_var)) {
-              cif_fit <- if (has_cluster) {
-                  try(survival::survfit(stats::as.formula(paste(surv_comp_str, "~ ..group")), data = dat_comp, id = ..cluster), silent = TRUE)
-              } else {
-                  try(survival::survfit(stats::as.formula(paste(surv_comp_str, "~ ..group")), data = dat_comp), silent = TRUE)
-              }
+          cif_rhs <- if (!is.null(group_var)) "~ ..group" else "~ 1"
+          cif_form <- stats::as.formula(paste(surv_comp_str, cif_rhs))
+          cif_fit <- if (has_cluster) {
+              try(survival::survfit(cif_form, data = dat_comp, id = ..cluster), silent = TRUE)
           } else {
-              cif_fit <- if (has_cluster) {
-                  try(survival::survfit(stats::as.formula(paste(surv_comp_str, "~ 1")), data = dat_comp, id = ..cluster), silent = TRUE)
-              } else {
-                  try(survival::survfit(stats::as.formula(paste(surv_comp_str, "~ 1")), data = dat_comp), silent = TRUE)
-              }
+              try(survival::survfit(cif_form, data = dat_comp), silent = TRUE)
           }
-
           if (inherits(cif_fit, "try-error")) {
               self$results$insert(1, jmvcore::Notice$new(self$options, name="cifFitError",
                   type=jmvcore::NoticeType$WARNING,
-                  content=jmvcore::format(.("Cumulative incidence (Aalen–Johansen) model fitting failed: {reason}"), reason = jmvcore::extractErrorMessage(cif_fit))))
+                  content=jmvcore::format(.("Cumulative incidence (Aalen-Johansen) model fitting failed: {reason}"), reason = jmvcore::extractErrorMessage(cif_fit))))
           }
 
           causes <- if (!inherits(cif_fit, "try-error") && !is.null(cif_fit$states)) {
               cif_fit$states[cif_fit$states != "(s0)"]
           } else {
-              c(as.character(event_val), comp_vals)
+              c(as.character(lvls$event_val), lvls$comp_vals)
           }
 
-          # 1. Cumulative Incidence Summary Table
-          cifTable <- self$results$compRisksSection$cifSummaryTable
-          cifTable$deleteRows()
-
-          if (self$options$showCifTable && !inherits(cif_fit, "try-error")) {
-              limit_time <- self$options$kmMaxTime
-              has_limit <- (!is.null(limit_time) && length(limit_time) > 0 && as.numeric(limit_time) > 0)
-              t_eval <- if (has_limit) as.numeric(limit_time) else max(dat_comp$..time, na.rm = TRUE)
-
-              if (length(comp_vals) == 0) {
-                  cifTable$setNote('single_cause', .("Status variable has only one event type; cumulative incidence is equal to 1 – KM survival."))
-              } else {
-                  cifTable$setNote('single_cause', NULL)
-              }
-
-              for (cause in causes) {
-                  col_idx <- which(cif_fit$states == cause)
-                  if (length(col_idx) == 0) next
-
-                  if (!is.null(cif_fit$strata)) {
-                      strata_names <- names(cif_fit$strata)
-                      strata_ends <- cumsum(cif_fit$strata)
-                      strata_starts <- c(1, strata_ends[-length(strata_ends)] + 1)
-
-                      for (si in seq_along(strata_names)) {
-                          grp_name <- gsub("^.*=", "", strata_names[si])
-                          st_range <- strata_starts[si]:strata_ends[si]
-                          st_times <- cif_fit$time[st_range]
-                          idx_match <- which(st_times <= t_eval)
-
-                          if (length(idx_match) == 0) {
-                              cif_val <- 0; se_val <- 0; lower_val <- 0; upper_val <- 0
-                          } else {
-                              best_idx <- strata_starts[si] - 1 + max(idx_match)
-                              cif_val <- cif_fit$pstate[best_idx, col_idx]
-                              se_val <- cif_fit$std.err[best_idx, col_idx]
-                              lower_val <- if (!is.null(cif_fit$lower)) cif_fit$lower[best_idx, col_idx] else NA_real_
-                              upper_val <- if (!is.null(cif_fit$upper)) cif_fit$upper[best_idx, col_idx] else NA_real_
-                          }
-
-                          n_grp <- cif_fit$n[si]
-                          n_ev <- sum(dat_comp$..comp_event == cause & dat_comp$..group == grp_name, na.rm = TRUE)
-
-                          row_key <- paste0(cause, "_", grp_name)
-                          cifTable$addRow(rowKey = row_key, values = list(
-                              group  = grp_name,
-                              cause  = cause,
-                              n      = as.integer(n_grp),
-                              events = as.integer(n_ev),
-                              cif    = cif_val,
-                              se     = se_val,
-                              lower  = lower_val,
-                              upper  = upper_val
-                          ))
-                      }
-                  } else {
-                      st_times <- cif_fit$time
-                      idx_match <- which(st_times <= t_eval)
-                      if (length(idx_match) == 0) {
-                          cif_val <- 0; se_val <- 0; lower_val <- 0; upper_val <- 0
-                      } else {
-                          best_idx <- max(idx_match)
-                          cif_val <- cif_fit$pstate[best_idx, col_idx]
-                          se_val <- cif_fit$std.err[best_idx, col_idx]
-                          lower_val <- if (!is.null(cif_fit$lower)) cif_fit$lower[best_idx, col_idx] else NA_real_
-                          upper_val <- if (!is.null(cif_fit$upper)) cif_fit$upper[best_idx, col_idx] else NA_real_
-                      }
-
-                      n_grp <- sum(cif_fit$n)
-                      n_ev <- sum(dat_comp$..comp_event == cause, na.rm = TRUE)
-
-                      row_key <- paste0(cause, "_All")
-                      cifTable$addRow(rowKey = row_key, values = list(
-                          group  = jmvcore::.("All"),
-                          cause  = cause,
-                          n      = as.integer(n_grp),
-                          events = as.integer(n_ev),
-                          cif    = cif_val,
-                          se     = se_val,
-                          lower  = lower_val,
-                          upper  = upper_val
-                      ))
-                  }
-              }
-          }
-
-          # 2. Cumulative Incidence Plot State
-          if (self$options$showCifPlot && !inherits(cif_fit, "try-error")) {
-              states <- cif_fit$states
-              if (!is.null(cif_fit$strata)) {
-                  strata_rep <- rep(names(cif_fit$strata), cif_fit$strata)
-                  clean_strata <- gsub("^.*=", "", strata_rep)
-              } else {
-                  clean_strata <- rep("All", length(cif_fit$time))
-              }
-
-              plot_rows <- list()
-              for (st in causes) {
-                  col_idx <- which(states == st)
-                  if (length(col_idx) == 0) next
-                  df_st <- data.frame(
-                      time  = cif_fit$time,
-                      cif   = cif_fit$pstate[, col_idx],
-                      lower = if (!is.null(cif_fit$lower)) cif_fit$lower[, col_idx] else NA_real_,
-                      upper = if (!is.null(cif_fit$upper)) cif_fit$upper[, col_idx] else NA_real_,
-                      cause = st,
-                      group = clean_strata,
-                      stringsAsFactors = FALSE
-                  )
-                  plot_rows[[st]] <- df_st
-              }
-
-              if (length(plot_rows) > 0) {
-                  plot_data <- do.call(rbind, plot_rows)
-                  unique_grps <- unique(clean_strata)
-                  zero_rows <- expand.grid(
-                      time  = 0,
-                      cause = causes,
-                      group = unique_grps,
-                      stringsAsFactors = FALSE
-                  )
-                  zero_rows$cif <- 0
-                  zero_rows$lower <- 0
-                  zero_rows$upper <- 0
-
-                  full_plot_data <- rbind(zero_rows, plot_data)
-                  full_plot_data <- full_plot_data[order(full_plot_data$cause, full_plot_data$group, full_plot_data$time), ]
-
-                  self$results$compRisksSection$cifPlot$setState(list(
-                      plot_data = full_plot_data,
-                      causes    = causes,
-                      group_var = group_var,
-                      time_var  = time_var
-                  ))
-              } else {
-                  self$results$compRisksSection$cifPlot$setState(NULL)
-              }
-          } else {
-              self$results$compRisksSection$cifPlot$setState(NULL)
-          }
-
-          # 3. Gray's Test Table
-          grayTable <- self$results$compRisksSection$grayTestTable
-          grayTable$deleteRows()
-
-          if (self$options$showGrayTest) {
-              if (has_tstart) {
-                  grayTable$setNote('tstart_note', .("Gray's test is not supported for counting-process / delayed entry data (start time specified)."))
-              } else {
-                  grayTable$setNote('tstart_note', NULL)
-                  if (is.null(group_var)) {
-                      grayTable$setNote('no_grp', .("A grouping variable with at least 2 levels is required for Gray's test."))
-                  } else if (length(unique(stats::na.omit(dat_comp$..group))) < 2) {
-                      grayTable$setNote('few_grp', .("Grouping variable must have at least 2 levels for Gray's test."))
-                  } else {
-                      grayTable$setNote('no_grp', NULL)
-                      grayTable$setNote('few_grp', NULL)
-
-                      for (cause in causes) {
-                          status_012 <- ifelse(dat_comp$..comp_event == cause, 1L,
-                                        ifelse(dat_comp$..comp_event == "censor", 0L, 2L))
-                          gt <- private$.graysTest(dat_comp$..time, status_012, dat_comp$..group)
-                          grayTable$addRow(rowKey = as.character(cause), values = list(
-                              cause = as.character(cause),
-                              stat  = gt$statistic,
-                              df    = gt$df,
-                              p     = gt$p.value
-                          ))
-                      }
-                  }
-              }
-          }
-
-          # 4. Fine-Gray Subdistribution Hazard Regression Table
-          fgTable <- self$results$compRisksSection$fineGrayTable
-          fgTable$deleteRows()
-
-          if (self$options$showFineGray) {
-              terms <- c()
-              if (!is.null(group_var)) {
-                  dat_comp$..group <- as.factor(dat_comp[[group_var]])
-                  terms <- c(terms, "..group")
-              }
-              if (!is.null(covs) && length(covs) > 0) {
-                  for (i in seq_along(covs)) {
-                      col_v <- dat_comp[[covs[i]]]
-                      if (is.factor(col_v) || is.character(col_v)) {
-                          dat_comp[[paste0("..cov_", i, "_")]] <- as.factor(col_v)
-                      } else {
-                          dat_comp[[paste0("..cov_", i, "_")]] <- as.numeric(col_v)
-                      }
-                      terms <- c(terms, paste0("..cov_", i, "_"))
-                  }
-              }
-
-              if (length(terms) == 0) {
-                  fgTable$setNote('no_preds', .("At least one predictor (group or covariate) is required for Fine–Gray regression."))
-              } else {
-                  fgTable$setNote('no_preds', NULL)
-                  target_etype <- as.character(event_val)
-                  n_events_target <- sum(dat_comp$..comp_event == target_etype, na.rm = TRUE)
-
-                  if (n_events_target == 0) {
-                      fgTable$setNote('no_events', .("No events of the target cause observed for Fine–Gray regression."))
-                  } else {
-                      fgTable$setNote('no_events', NULL)
-
-                      fg_vars <- c("..time", "..comp_event", terms)
-                      if (has_tstart) fg_vars <- c(fg_vars, "..tstart")
-                      if (has_cluster) fg_vars <- c(fg_vars, "..cluster")
-                      dat_fg <- stats::na.omit(dat_comp[, fg_vars, drop = FALSE])
-
-                      subjid <- if (has_cluster) dat_fg$..cluster else seq_len(nrow(dat_fg))
-                      dat_fg$..subjid <- subjid
-
-                      surv_fg_str <- if (has_tstart) "survival::Surv(..tstart, ..time, ..comp_event)" else "survival::Surv(..time, ..comp_event)"
-                      fg_formula_terms <- c(terms, "..subjid")
-                      fg_form_str <- paste(surv_fg_str, "~", paste(fg_formula_terms, collapse = " + "))
-                      fg_formula <- stats::as.formula(fg_form_str)
-
-                      pdata <- try(survival::finegray(fg_formula, data = dat_fg, etype = target_etype, id = ..subjid), silent = TRUE)
-
-                      if (!inherits(pdata, "try-error")) {
-                          cox_form_str <- paste("survival::Surv(fgstart, fgstop, fgstatus) ~", paste(terms, collapse = " + "))
-                          cox_formula <- stats::as.formula(cox_form_str)
-
-                          fg_fit <- try(survival::coxph(cox_formula, weight = fgwt, data = pdata, id = ..subjid), silent = TRUE)
-
-                          if (!inherits(fg_fit, "try-error")) {
-                              s_fg <- summary(fg_fit)
-                              coef_mat <- s_fg$coefficients
-                              conf_mat <- s_fg$conf.int
-
-                              se_col <- if ("robust se" %in% colnames(coef_mat)) "robust se" else if ("se(coef)" %in% colnames(coef_mat)) "se(coef)" else 2
-                              z_col <- if ("z" %in% colnames(coef_mat)) "z" else if ("t" %in% colnames(coef_mat)) "t" else 3
-                              p_col <- if ("Pr(>|z|)" %in% colnames(coef_mat)) "Pr(>|z|)" else if ("Pr(>|t|)" %in% colnames(coef_mat)) "Pr(>|t|)" else ncol(coef_mat)
-
-                              for (i in seq_len(nrow(coef_mat))) {
-                                  row_v <- rownames(coef_mat)[i]
-                                  clean_v <- row_v
-                                  if (grepl("^\\.\\.group", row_v)) {
-                                      lvl <- gsub("^\\.\\.group", "", row_v)
-                                      clean_v <- paste0(group_var, " (", lvl, ")")
-                                  } else if (grepl("^\\.\\.cov_([0-9]+)_", row_v)) {
-                                      match_idx <- as.integer(gsub("^\\.\\.cov_([0-9]+)_.*", "\\1", row_v))
-                                      rem_suffix <- gsub(paste0("^\\.\\.cov_", match_idx, "_"), "", row_v)
-                                      cov_name <- covs[match_idx]
-                                      clean_v <- if (rem_suffix != "") paste0(cov_name, " (", rem_suffix, ")") else cov_name
-                                  }
-                                  shr_lower <- if ("lower .95" %in% colnames(conf_mat)) conf_mat[i, "lower .95"] else conf_mat[i, 3]
-                                  shr_upper <- if ("upper .95" %in% colnames(conf_mat)) conf_mat[i, "upper .95"] else conf_mat[i, 4]
-                                  fgTable$addRow(rowKey = row_v, values = list(
-                                      var      = clean_v,
-                                      coef     = as.numeric(coef_mat[i, "coef"]),
-                                      se       = as.numeric(coef_mat[i, se_col]),
-                                      z        = as.numeric(coef_mat[i, z_col]),
-                                      p        = as.numeric(coef_mat[i, p_col]),
-                                      shr      = as.numeric(conf_mat[i, "exp(coef)"]),
-                                      shrLower = as.numeric(shr_lower),
-                                      shrUpper = as.numeric(shr_upper)
-                                  ))
-                              }
-
-                              if (has_cluster) {
-                                  fgTable$setNote("cluster_note", jmvcore::format(.("Standard errors and confidence intervals are adjusted for clustering by {var} (Huber–White robust sandwich estimator)."), var = subject_id_var))
-                              } else if (has_tstart) {
-                                  fgTable$setNote("cluster_note", jmvcore::.("Standard errors and confidence intervals are computed using the Huber–White robust sandwich estimator per interval (Subject ID was not specified)."))
-                              } else {
-                                  fgTable$setNote("cluster_note", jmvcore::.("Standard errors and confidence intervals are computed using the Huber–White robust sandwich estimator grouped by subject."))
-                              }
-                              if (isTRUE(self$options$coxFirth)) {
-                                  fgTable$setNote('firth_na_note', jmvcore::.("Firth's penalized likelihood is not applicable to Fine–Gray competing risks models; standard subdistribution hazard regression was used."))
-                              } else {
-                                  fgTable$setNote('firth_na_note', NULL)
-                              }
-                              if (has_tstart) {
-                                  fgTable$setNote("cp_note", jmvcore::.("Counting process formulation with left-truncation (tstart, elapsed)."))
-                              } else {
-                                  fgTable$setNote("cp_note", NULL)
-                              }
-
-                              if (!is.null(s_fg$waldtest)) {
-                                  stat_str <- sprintf("%.2f", s_fg$waldtest["test"])
-                                  p_str <- format.pval(s_fg$waldtest["pvalue"], eps = 0.001)
-                                  df_val <- as.integer(s_fg$waldtest["df"])
-                                  fgTable$setNote('wald_note', jmvcore::format(
-                                      .("Model fit (Wald test): \u03c7\u00b2 = {stat}, df = {df}, p = {p}; Events of interest = {nev}"),
-                                      stat = stat_str, df = df_val, p = p_str, nev = s_fg$nevent))
-                              }
-                          } else {
-                              err_msg <- jmvcore::extractErrorMessage(fg_fit)
-                              self$results$insert(1, jmvcore::Notice$new(self$options, name="fgFitError",
-                                  type=jmvcore::NoticeType$WARNING,
-                                  content=jmvcore::format(.("Fine–Gray model fitting failed to converge: {reason}"), reason = err_msg)))
-                          }
-                      } else {
-                          err_msg <- jmvcore::extractErrorMessage(pdata)
-                          self$results$insert(1, jmvcore::Notice$new(self$options, name="finegrayError",
-                              type=jmvcore::NoticeType$WARNING,
-                              content=jmvcore::format(.("Data weighting for Fine–Gray model failed: {reason}"), reason = err_msg)))
-                      }
-                  }
-              }
-          }
+          private$.populateCifTable(cif_fit, dat_comp, causes, lvls$comp_vals)
+          private$.populateCifPlot(cif_fit, causes, group_var, time_var)
+          private$.populateGraysTestTable(dat_comp, causes, group_var, has_tstart)
+          private$.populateFineGrayTable(dat_comp, lvls$event_val, group_var, covs, has_tstart, has_cluster, subject_id_var)
       },
 
       .cifPlot = function(image, ggtheme, theme, ...) {
@@ -2331,7 +2159,7 @@ mSRVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
           }
 
           if (has_cluster) {
-              timeDepTable$setNote('cluster_note', jmvcore::format(.("Standard errors and confidence intervals are adjusted for clustering by {var} (Huber–White robust sandwich estimator)."), var = subject_id_var))
+              timeDepTable$setNote('cluster_note', jmvcore::format(.("Standard errors and confidence intervals are adjusted for clustering by {var} (Huber-White robust sandwich estimator)."), var = subject_id_var))
           } else {
               timeDepTable$setNote('cluster_note', NULL)
           }

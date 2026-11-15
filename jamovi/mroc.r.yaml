@@ -33,9 +33,15 @@ items:
           - name: auc
             title: AUC
             type: number
-          - name: auc_ci
-            title: CI
-            type: text
+          - name: ciLower
+            title: Lower
+            type: number
+            superTitle: CI
+            visible: (ciAUC)
+          - name: ciUpper
+            title: Upper
+            type: number
+            superTitle: CI
             visible: (ciAUC)
           - name: cutoff
             title: Cut-off

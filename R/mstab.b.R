@@ -19,6 +19,12 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
         },
 
+        .formatPText = function(p) {
+            if (is.null(p) || length(p) == 0 || is.na(p)) return("")
+            if (p < 0.0001) return("< 0.0001")
+            paste0("= ", private$.formatNum(p, 4))
+        },
+
         .noticeList = list(),
 
         .addNotice = function(name, type, content) {
@@ -34,11 +40,6 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         },
 
         .renderNotices = function() {
-            # Hide consolidated warnings_notice if present
-            if ("warnings_notice" %in% names(self$results)) {
-                tryCatch(self$results$get("warnings_notice")$setVisible(FALSE), error = function(e) {})
-            }
-
             legacy_names <- c(
                 "duplicate_records_warn", "time_units_info", "study_duration_mismatch_warn",
                 "intermed_missing_warn", "refrig_3m_warn", "frozen_accel_warn",
@@ -112,7 +113,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 col <- self$results$multiBatchTable$getColumn(colName)
                 if (!is.null(col)) {
                     if (hasVar) {
-                        col$setTitle(paste0(varName, " (", .("months"), ")"))
+                        col$setTitle(jmvcore::format(.("{var} (months)"), var = varName))
                         col$setVisible(TRUE)
                     } else {
                         col$setVisible(FALSE)
@@ -202,31 +203,53 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 return()
             }
 
-            # Build list of active attributes to evaluate
-            attrDefs <- list(
-                list(name = depName, specType = self$options$specType, lsl = self$options$lsl, usl = self$options$usl, trans = self$options$trans, id = "dep", title = .("Attribute 1 (Assay / Primary)"))
-            )
-            if (length(self$options$dep2) > 0 && nzchar(self$options$dep2)) {
-                attrDefs[[length(attrDefs) + 1]] <- list(
-                    name = self$options$dep2, specType = self$options$specType2, lsl = self$options$lsl2, usl = self$options$usl2, trans = self$options$trans2, id = "dep2", title = .("Attribute 2 (Impurities / Degradants)")
-                )
-            }
-            if (length(self$options$dep3) > 0 && nzchar(self$options$dep3)) {
-                attrDefs[[length(attrDefs) + 1]] <- list(
-                    name = self$options$dep3, specType = self$options$specType3, lsl = self$options$lsl3, usl = self$options$usl3, trans = self$options$trans3, id = "dep3", title = .("Attribute 3 (Dissolution / Physical)")
-                )
-            }
-            if (length(self$options$dep4) > 0 && nzchar(self$options$dep4)) {
-                attrDefs[[length(attrDefs) + 1]] <- list(
-                    name = self$options$dep4, specType = self$options$specType4, lsl = self$options$lsl4, usl = self$options$usl4, trans = self$options$trans4, id = "dep4", title = .("Attribute 4 (Optional)")
-                )
-            }
-            if (length(self$options$dep5) > 0 && nzchar(self$options$dep5)) {
-                attrDefs[[length(attrDefs) + 1]] <- list(
-                    name = self$options$dep5, specType = self$options$specType5, lsl = self$options$lsl5, usl = self$options$usl5, trans = self$options$trans5, id = "dep5", title = .("Attribute 5 (Optional)")
-                )
-            }
+            attrDefs <- private$.collectAttrDefs()
+            prep <- private$.prepareEvalData(data)
+            if (is.null(prep)) return()
+            evalData   <- prep$evalData
+            evalIsLong <- prep$evalIsLong
 
+            private$.checkDataIntegrity(evalData, depName, timeName, batchName)
+
+            evalRes <- private$.evaluateAllAttributes(attrDefs, evalData, timeName, batchName)
+            if (is.null(evalRes)) return()
+            evaluatedAttrs <- evalRes$evaluatedAttrs
+            failedAttrs    <- evalRes$failedAttrs
+
+            synth <- private$.summarizeMultiAttributeResults(
+                attrDefs, evaluatedAttrs, failedAttrs, data, evalData, evalIsLong, timeName, batchName
+            )
+            governingAttrName <- synth$governingAttrName
+            governingRes      <- synth$governingRes
+            minIchShelf       <- synth$minIchShelf
+            isMulti           <- synth$isMulti
+
+            selRes <- private$.selectDetailAttribute(evaluatedAttrs, governingAttrName, depName)
+            private$.populateDetailedAttributeResults(selRes, isMulti)
+            private$.runRegulatoryConsistencyChecks(selRes, governingRes, minIchShelf)
+            private$.populateDetailedPlotsAndDiagnostics(selRes, timeName, batchName)
+            private$.renderNotices()
+        },
+
+        .collectAttrDefs = function() {
+            attrDefs <- list(
+                list(name = self$options$dep, specType = self$options$specType, lsl = self$options$lsl, usl = self$options$usl, trans = self$options$trans, id = "dep", title = .("Attribute 1 (Assay / Primary)"))
+            )
+            extraSpecs <- list(
+                list(id = "dep2", name = self$options$dep2, specType = self$options$specType2, lsl = self$options$lsl2, usl = self$options$usl2, trans = self$options$trans2, title = .("Attribute 2 (Impurities / Degradants)")),
+                list(id = "dep3", name = self$options$dep3, specType = self$options$specType3, lsl = self$options$lsl3, usl = self$options$usl3, trans = self$options$trans3, title = .("Attribute 3 (Dissolution / Physical)")),
+                list(id = "dep4", name = self$options$dep4, specType = self$options$specType4, lsl = self$options$lsl4, usl = self$options$usl4, trans = self$options$trans4, title = .("Attribute 4 (Optional)")),
+                list(id = "dep5", name = self$options$dep5, specType = self$options$specType5, lsl = self$options$lsl5, usl = self$options$usl5, trans = self$options$trans5, title = .("Attribute 5 (Optional)"))
+            )
+            for (sp in extraSpecs) {
+                if (length(sp$name) > 0 && nzchar(sp$name)) {
+                    attrDefs[[length(attrDefs) + 1]] <- sp
+                }
+            }
+            attrDefs
+        },
+
+        .prepareEvalData = function(data) {
             evalData <- data
             evalIsLong <- FALSE
             if (self$options$showArrh && length(self$options$tempVar) > 0 && nzchar(self$options$tempVar)) {
@@ -254,7 +277,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                                 var = tempCol,
                                 avail = paste(uTemps, collapse = ", ")
                             ))
-                            return()
+                            return(NULL)
                         }
                     }
                 }
@@ -278,21 +301,21 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     )
                 )
             }
+            list(evalData = evalData, evalIsLong = evalIsLong)
+        },
 
-            # Data integrity pre-check: Accidental duplicate records (exact duplicate rows)
+        .checkDataIntegrity = function(evalData, depName, timeName, batchName) {
             if (nrow(evalData) > 0) {
                 chkCols <- c(timeName, batchName, depName)
                 if (!is.null(self$options$factors) && length(self$options$factors) > 0) {
-                    vf <- self$options$factors[self$options$factors %in% colnames(evalData)]
-                    chkCols <- c(chkCols, vf)
+                    chkCols <- c(chkCols, self$options$factors[self$options$factors %in% colnames(evalData)])
                 }
                 if (!is.null(self$options$tempVar) && nzchar(self$options$tempVar) && self$options$tempVar %in% colnames(evalData)) {
                     chkCols <- c(chkCols, self$options$tempVar)
                 }
                 validChkData <- jmvcore::naOmit(evalData[, chkCols, drop = FALSE])
                 if (nrow(validChkData) > 0) {
-                    dupMask <- duplicated(validChkData)
-                    numDups <- sum(dupMask)
+                    numDups <- sum(duplicated(validChkData))
                     if (numDups > 0) {
                         private$.addNotice(
                             name = "duplicate_records_warn",
@@ -309,57 +332,58 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 }
             }
 
-            # Data integrity pre-check: Time units sanity and study duration consistency
             tRaw <- as.numeric(evalData[[timeName]])
             tFinite <- tRaw[is.finite(tRaw)]
-            if (length(tFinite) > 0) {
-                maxT <- max(tFinite)
-                if (maxT > 120) {
-                    private$.addNotice(
-                        name = "time_units_info",
-                        type = jmvcore::NoticeType$INFO,
-                        content = paste0(
-                            "<b>", .("Time unit advisory"), ":</b> ",
-                            jmvcore::format(
-                                .("Maximum observed Time is {max_t}. Please verify that Time is entered in months, as ICH Q1E extrapolation rules (such as +12 months or multipliers) assume time in months."),
-                                max_t = maxT
-                            )
+            if (length(tFinite) == 0) return()
+
+            maxT <- max(tFinite)
+            if (maxT > 120) {
+                private$.addNotice(
+                    name = "time_units_info",
+                    type = jmvcore::NoticeType$INFO,
+                    content = paste0(
+                        "<b>", .("Time unit advisory"), ":</b> ",
+                        jmvcore::format(
+                            .("Maximum observed Time is {max_t}. Please verify that Time is entered in months, as ICH Q1E extrapolation rules (such as +12 months or multipliers) assume time in months."),
+                            max_t = maxT
                         )
                     )
-                }
-
-                sDur <- self$options$studyDuration
-                if (!is.null(sDur) && !is.na(sDur) && sDur > 0) {
-                    if (sDur > maxT) {
-                        private$.addNotice(
-                            name = "study_duration_mismatch_warn",
-                            type = jmvcore::NoticeType$WARNING,
-                            content = paste0(
-                                "<b>", .("Input inconsistency"), ":</b> ",
-                                jmvcore::format(
-                                    .("Specified Long-Term Study Duration ({dur} months) exceeds the maximum observed time in the data ({max_t} months). The maximum observed time ({max_t} months) was used as the study duration."),
-                                    dur = sDur,
-                                    max_t = maxT
-                                )
-                            )
-                        )
-                    } else if (sDur < maxT) {
-                        private$.addNotice(
-                            name = "study_duration_mismatch_warn",
-                            type = jmvcore::NoticeType$INFO,
-                            content = paste0(
-                                "<b>", .("Study duration cutoff"), ":</b> ",
-                                jmvcore::format(
-                                    .("Specified Long-Term Study Duration ({dur} months) is shorter than the maximum observed time in the data ({max_t} months). The specified duration of {dur} months was used as the study duration."),
-                                    dur = sDur,
-                                    max_t = maxT
-                                )
-                            )
-                        )
-                    }
-                }
+                )
             }
 
+            sDur <- self$options$studyDuration
+            if (is.null(sDur) || is.na(sDur) || sDur <= 0) return()
+
+            if (sDur > maxT) {
+                private$.addNotice(
+                    name = "study_duration_mismatch_warn",
+                    type = jmvcore::NoticeType$WARNING,
+                    content = paste0(
+                        "<b>", .("Input inconsistency"), ":</b> ",
+                        jmvcore::format(
+                            .("Specified Long-Term Study Duration ({dur} months) exceeds the maximum observed time in the data ({max_t} months). The maximum observed time ({max_t} months) was used as the study duration."),
+                            dur = sDur,
+                            max_t = maxT
+                        )
+                    )
+                )
+            } else if (sDur < maxT) {
+                private$.addNotice(
+                    name = "study_duration_mismatch_warn",
+                    type = jmvcore::NoticeType$INFO,
+                    content = paste0(
+                        "<b>", .("Study duration cutoff"), ":</b> ",
+                        jmvcore::format(
+                            .("Specified Long-Term Study Duration ({dur} months) is shorter than the maximum observed time in the data ({max_t} months). The specified duration of {dur} months was used as the study duration."),
+                            dur = sDur,
+                            max_t = maxT
+                        )
+                    )
+                )
+            }
+        },
+
+        .evaluateAllAttributes = function(attrDefs, evalData, timeName, batchName) {
             evaluatedAttrs <- list()
             failedAttrs <- list()
             for (idx in seq_along(attrDefs)) {
@@ -379,46 +403,33 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 )
                 if (isTRUE(res$success)) {
                     evaluatedAttrs[[aDef$name]] <- res
+                } else if (idx == 1) {
+                    jmvcore::reject(res$reason)
+                    return(NULL)
                 } else {
-                    if (idx == 1) {
-                        jmvcore::reject(res$reason)
-                        return()
-                    } else {
-                        failedAttrs[[length(failedAttrs) + 1]] <- list(name = aDef$name, reason = res$reason)
-                        private$.addNotice(
-                            name = paste0("attr_warn_", idx),
-                            type = jmvcore::NoticeType$WARNING,
-                            content = paste0(
-                                "<b>", .("Model diagnostic warning"), ":</b> ",
-                                jmvcore::format(
-                                    .("Attribute '{attr}' was excluded from analysis: {reason}"),
-                                    attr = aDef$name,
-                                    reason = res$reason
-                                )
+                    failedAttrs[[length(failedAttrs) + 1]] <- list(name = aDef$name, reason = res$reason)
+                    private$.addNotice(
+                        name = paste0("attr_warn_", idx),
+                        type = jmvcore::NoticeType$WARNING,
+                        content = paste0(
+                            "<b>", .("Model diagnostic warning"), ":</b> ",
+                            jmvcore::format(
+                                .("Attribute '{attr}' was excluded from analysis: {reason}"),
+                                attr = aDef$name,
+                                reason = res$reason
                             )
                         )
-                    }
+                    )
                 }
             }
 
-            if (length(evaluatedAttrs) == 0) {
-                jmvcore::reject(.("At least 3 valid observations are required for stability analysis."))
-                return()
-            }
+            list(evaluatedAttrs = evaluatedAttrs, failedAttrs = failedAttrs)
+        },
 
+        .summarizeMultiAttributeResults = function(attrDefs, evaluatedAttrs, failedAttrs, data, evalData, evalIsLong, timeName, batchName) {
             hasFailedSecondary <- (length(failedAttrs) > 0)
-            if (hasFailedSecondary) {
-                private$.addNotice(
-                    name = "undetermined_product_shelf_notice",
-                    type = jmvcore::NoticeType$WARNING,
-                    content = paste0(
-                        "<b>", .("Regulatory guidance notice"), ":</b> ",
-                        .("Overall product shelf life cannot be proposed because one or more secondary quality attributes failed validation.")
-                    )
-                )
-            }
 
-            # Multi-Attribute Worst-Case Synthesis: Shelf-Life<sub>overall</sub> = min(Shelf-Life<sub>1</sub>, ..., Shelf-Life<sub>m</sub>)
+            # Multi-Attribute Worst-Case Synthesis: Shelf-Life_overall = min(Shelf-Life_1, ..., Shelf-Life_m)
             allStatShelves <- sapply(evaluatedAttrs, function(x) x$shelfResults$overallStatShelf)
             allIchShelves  <- sapply(evaluatedAttrs, function(x) x$shelfResults$overallIchShelf)
 
@@ -444,23 +455,18 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             governingAttrName <- names(evaluatedAttrs)[limAttrIdx]
             governingRes <- evaluatedAttrs[[governingAttrName]]
             governingBatch <- governingRes$shelfResults$limitingBatch
-
             isMulti <- (length(attrDefs) > 1)
 
             if (isMulti) {
-                # Populate Multi-Attribute Shelf Life Table
                 private$.populateMultiShelfTable(evaluatedAttrs, governingAttrName, minStatShelf, minIchShelf, governingBatch, failedAttrs)
 
-                # Populate Multi-Attribute Batch Evaluation Matrix
-                batchLevels <- governingRes$batchLevels
                 plotBatchLevels <- if (isTRUE(evaluatedAttrs[[1]]$isMultifactor) && "Cohort" %in% names(evaluatedAttrs[[1]]$dat)) {
                     levels(evaluatedAttrs[[1]]$dat$Cohort)
                 } else {
-                    batchLevels
+                    governingRes$batchLevels
                 }
                 private$.populateMultiBatchTable(evaluatedAttrs, plotBatchLevels, minStatShelf)
 
-                # Store lightweight state for multiShelfPlot (avoids serializing heavy lm models)
                 firstSr <- governingRes$shelfResults
                 compactAttrs <- lapply(evaluatedAttrs, function(res_a) {
                     list(
@@ -483,7 +489,6 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 ))
             }
 
-            # Arrhenius Accelerated Stability Kinetics
             if (self$options$showArrh) {
                 private$.runArrhenius(
                     governingRes = governingRes,
@@ -503,23 +508,35 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 )
             }
 
-            # Select attribute for detailed single-attribute tables and plots
-            detailOpt <- self$options$detailAttr
-            selAttrName <- governingAttrName
-            if (detailOpt == "dep" && depName %in% names(evaluatedAttrs)) {
-                selAttrName <- depName
-            } else if (detailOpt == "dep2" && length(self$options$dep2) > 0 && nzchar(self$options$dep2) && self$options$dep2 %in% names(evaluatedAttrs)) {
-                selAttrName <- self$options$dep2
-            } else if (detailOpt == "dep3" && length(self$options$dep3) > 0 && nzchar(self$options$dep3) && self$options$dep3 %in% names(evaluatedAttrs)) {
-                selAttrName <- self$options$dep3
-            } else if (detailOpt == "dep4" && length(self$options$dep4) > 0 && nzchar(self$options$dep4) && self$options$dep4 %in% names(evaluatedAttrs)) {
-                selAttrName <- self$options$dep4
-            } else if (detailOpt == "dep5" && length(self$options$dep5) > 0 && nzchar(self$options$dep5) && self$options$dep5 %in% names(evaluatedAttrs)) {
-                selAttrName <- self$options$dep5
-            }
-            selRes <- evaluatedAttrs[[selAttrName]]
+            list(
+                governingAttrName = governingAttrName,
+                governingRes = governingRes,
+                minStatShelf = minStatShelf,
+                minIchShelf = minIchShelf,
+                isMulti = isMulti
+            )
+        },
 
-            # Populate Detailed ANCOVA Table
+        .selectDetailAttribute = function(evaluatedAttrs, governingAttrName, depName) {
+            detailOpt <- self$options$detailAttr
+            optMap <- list(
+                dep = depName,
+                dep2 = self$options$dep2,
+                dep3 = self$options$dep3,
+                dep4 = self$options$dep4,
+                dep5 = self$options$dep5
+            )
+            selAttrName <- governingAttrName
+            if (!is.null(detailOpt) && detailOpt %in% names(optMap)) {
+                cand <- optMap[[detailOpt]]
+                if (length(cand) > 0 && nzchar(cand) && cand %in% names(evaluatedAttrs)) {
+                    selAttrName <- cand
+                }
+            }
+            evaluatedAttrs[[selAttrName]]
+        },
+
+        .populateDetailedAttributeResults = function(selRes, isMulti) {
             if (selRes$k >= 2 && is.na(selRes$p_slopes) && self$options$modelChoice == "auto") {
                 private$.addNotice(
                     name = "slopes_not_evaluated_notice",
@@ -547,18 +564,17 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 )
             }
             if (isMulti) {
-                self$results$poolTable$setNote(
-                    "attr_focus_note",
-                    jmvcore::format(.("Detailed results shown for attribute: '{name}'"), name = selRes$attrDef$name)
-                )
+                attrNote <- jmvcore::format(.("Detailed results shown for attribute: '{name}'"), name = selRes$attrDef$name)
+                self$results$poolTable$setNote("attr_focus_note", attrNote)
+                self$results$shelfTable$setNote("attr_focus_note", attrNote)
             }
 
-            # Populate Detailed Shelf Life Table and Decision Tree Summary
             if (isTRUE(self$options$showRegTable)) {
                 private$.populateRegTable(selRes$shelfResults, selRes$attrDef$name, selRes$shelfResults$t_dur)
             }
             private$.populateShelfTable(selRes$shelfResults, selRes$adoptedModelName, selRes$dat, selRes$selectedModelCode, selRes$trans)
-            if (isTRUE(selRes$isMultifactor) && !is.null(selRes$shelfResults$comboResults)) {
+
+            if (isTRUE(selRes$isMultifactor) && !is.null(selRes$shelfResults$comboResults) && length(selRes$shelfResults$comboResults) > 1) {
                 private$.populateComboShelfTable(
                     comboResults = selRes$shelfResults$comboResults,
                     overallIchShelf = selRes$shelfResults$overallIchShelf,
@@ -566,7 +582,10 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     limitingBatch = selRes$shelfResults$limitingBatch,
                     proposedShelfLife = self$options$proposedShelfLife
                 )
+            } else {
+                self$results$comboShelfTable$setVisible(FALSE)
             }
+
             if (length(selRes$shelfResults$naBatches) > 0) {
                 private$.addNotice(
                     name = "undeterminedBatchesNotice",
@@ -580,18 +599,12 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     )
                 )
             }
-            if (isMulti) {
-                self$results$shelfTable$setNote(
-                    "attr_focus_note",
-                    jmvcore::format(.("Detailed results shown for attribute: '{name}'"), name = selRes$attrDef$name)
-                )
-            }
+        },
 
-            # Questionnaire & Regulatory Decision Tree Consistency Checks
+        .runRegulatoryConsistencyChecks = function(selRes, governingRes, minIchShelf) {
             storageCond    <- if (!is.null(self$options$storageCond)) self$options$storageCond else "room"
             accelResult    <- if (!is.null(self$options$accelResult)) self$options$accelResult else "not_tested"
             intermedResult <- if (!is.null(self$options$intermedResult)) self$options$intermedResult else "not_applicable"
-            littleChange   <- isTRUE(self$options$littleChange)
 
             if (storageCond == "room" && accelResult == "change_observed" && intermedResult %in% c("not_applicable", "not_tested")) {
                 private$.addNotice(
@@ -626,22 +639,31 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 )
             }
 
-            if (littleChange) {
+            if (isTRUE(self$options$littleChange)) {
                 time_p_val <- tryCatch({
                     s_cl <- summary(selRes$fit_cl)
                     if ("Time" %in% rownames(s_cl$coefficients)) s_cl$coefficients["Time", "Pr(>|t|)"] else NA_real_
                 }, error = function(e) NA_real_)
-                isSigTrend <- (!is.na(time_p_val) && time_p_val <= 0.05) || (!is.na(selRes$p_slopes) && selRes$p_slopes <= 0.05)
-                p_reported <- if (!is.na(time_p_val) && time_p_val <= 0.05) time_p_val else selRes$p_slopes
-                if (isSigTrend) {
+                if ((!is.na(time_p_val) && time_p_val <= 0.05) || (!is.na(selRes$p_slopes) && selRes$p_slopes <= 0.05)) {
+                    discrepancy_detail <- if (!is.na(time_p_val) && time_p_val <= 0.05) {
+                        jmvcore::format(
+                            .("the regression slope over time is statistically significantly different from zero (p {p})"),
+                            p = private$.formatPText(time_p_val)
+                        )
+                    } else {
+                        jmvcore::format(
+                            .("degradation rates differ significantly across batches (batch * time interaction p {p})"),
+                            p = private$.formatPText(selRes$p_slopes)
+                        )
+                    }
                     private$.addNotice(
                         name = "little_change_discrepancy_info",
                         type = jmvcore::NoticeType$INFO,
                         content = paste0(
                             "<b>", .("Decision tree verification"), ":</b> ",
                             jmvcore::format(
-                                .("'Little or no change' was selected in the questionnaire, but the regression slope over time is statistically significantly different from zero (p = {p}). Please verify whether the 'little or no change' criterion of ICH Q1E Section 2.4.1.1 is met."),
-                                p = private$.formatNum(p_reported, 4)
+                                .("'Little or no change' was selected in the questionnaire, but {detail}. Please verify whether the 'little or no change' criterion of ICH Q1E Section 2.4.1.1 is met."),
+                                detail = discrepancy_detail
                             )
                         )
                     )
@@ -649,32 +671,31 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
 
             propShelf <- self$options$proposedShelfLife
-            if (!is.null(propShelf) && !is.na(propShelf) && propShelf > 0) {
-                if (!is.na(minIchShelf) && propShelf > minIchShelf) {
-                    r_text <- if (!is.null(governingRes$shelfResults$branchTitle) && nzchar(governingRes$shelfResults$branchTitle)) {
-                        governingRes$shelfResults$branchTitle
-                    } else if (!is.null(governingRes$shelfResults$decisionTree$branchTitle) && nzchar(governingRes$shelfResults$decisionTree$branchTitle)) {
-                        governingRes$shelfResults$decisionTree$branchTitle
-                    } else {
-                        governingRes$shelfResults$guidelineRef
-                    }
-                    private$.addNotice(
-                        name = "proposed_shelf_exceeds_warn",
-                        type = jmvcore::NoticeType$WARNING,
-                        content = paste0(
-                            "<b>", .("Proposed shelf life warning"), ":</b> ",
-                            jmvcore::format(
-                                .("The proposed shelf life of {prop} months exceeds the maximum allowable ICH Q1E shelf life of {limit} months ({reason})."),
-                                prop = private$.formatNum(propShelf, 1),
-                                limit = private$.formatNum(minIchShelf, 1),
-                                reason = r_text
-                            )
+            if (!is.null(propShelf) && !is.na(propShelf) && propShelf > 0 && !is.na(minIchShelf) && propShelf > minIchShelf) {
+                r_text <- if (!is.null(governingRes$shelfResults$branchTitle) && nzchar(governingRes$shelfResults$branchTitle)) {
+                    governingRes$shelfResults$branchTitle
+                } else if (!is.null(governingRes$shelfResults$decisionTree$branchTitle) && nzchar(governingRes$shelfResults$decisionTree$branchTitle)) {
+                    governingRes$shelfResults$decisionTree$branchTitle
+                } else {
+                    governingRes$shelfResults$guidelineRef
+                }
+                private$.addNotice(
+                    name = "proposed_shelf_exceeds_warn",
+                    type = jmvcore::NoticeType$WARNING,
+                    content = paste0(
+                        "<b>", .("Proposed shelf life warning"), ":</b> ",
+                        jmvcore::format(
+                            .("The proposed shelf life of {prop} months exceeds the maximum allowable ICH Q1E shelf life of {limit} months ({reason})."),
+                            prop = private$.formatNum(propShelf, 1),
+                            limit = private$.formatNum(minIchShelf, 1),
+                            reason = r_text
                         )
                     )
-                }
+                )
             }
+        },
 
-            # Store precomputed plot states for single-attribute plots
+        .populateDetailedPlotsAndDiagnostics = function(selRes, timeName, batchName) {
             plotLevels <- if (isTRUE(selRes$isMultifactor) && "Cohort" %in% names(selRes$dat)) {
                 levels(selRes$dat$Cohort)
             } else {
@@ -711,71 +732,57 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 f_slopes = selRes$f_slopes
             )
 
-            # Populate Detailed Coefficients Table
             private$.populateCoefTable(selRes$chosenFit)
-
-            # Populate Detailed Diagnostics Table
             private$.populateDiagTable(selRes$chosenFit, selRes$dat)
-
-            # Render consolidated compact warnings and notices
-            private$.renderNotices()
         },
 
-        .evaluateSingleAttribute = function(
-            attrDef, data, timeName, batchName, factorsList = NULL, alphaPool = 0.25, alphaFactor = 0.05,
-            confLevel = 0.95, modelChoice = "auto", accelCondition = "none", studyDuration = 0
-        ) {
+        .prepareSingleAttrData = function(attrDef, data, timeName, batchName, factorsList) {
             attrName <- attrDef$name
             if (is.null(attrName) || !attrName %in% colnames(data)) {
                 return(list(success = FALSE, reason = jmvcore::format(.("Attribute '{name}' not found in dataset."), name = as.character(attrName))))
             }
 
-            validFactors <- character(0)
-            if (!is.null(factorsList) && length(factorsList) > 0) {
-                validFactors <- factorsList[factorsList %in% colnames(data)]
-            }
+            validFactors <- if (!is.null(factorsList) && length(factorsList) > 0) factorsList[factorsList %in% colnames(data)] else character(0)
             isMultifactor <- (length(validFactors) > 0)
 
-            cols <- c(attrName, timeName, batchName, validFactors)
-            dat  <- jmvcore::naOmit(data[, cols])
+            dat <- jmvcore::naOmit(data[, c(attrName, timeName, batchName, validFactors)])
             if (nrow(dat) < 3) {
                 return(list(success = FALSE, reason = .("At least 3 valid observations are required for stability analysis.")))
             }
 
             colnames(dat) <- c("Y", "Time", "Batch", validFactors)
-            if (is.factor(dat$Y) || is.character(dat$Y)) {
-                converted_y <- suppressWarnings(as.numeric(as.character(dat$Y)))
-                if (any(!is.finite(converted_y[!is.na(dat$Y)]))) {
-                    return(list(success = FALSE, reason = .("Response variable must be a continuous numeric variable, not categorical labels.")))
+            parse_numeric_col <- function(col_val, err_msg) {
+                if (is.factor(col_val) || is.character(col_val)) {
+                    converted <- suppressWarnings(as.numeric(as.character(col_val)))
+                    if (any(!is.finite(converted[!is.na(col_val)]))) {
+                        return(list(ok = FALSE, reason = err_msg))
+                    }
+                    return(list(ok = TRUE, val = converted))
                 }
-                dat$Y <- converted_y
-            } else {
-                dat$Y <- as.numeric(dat$Y)
+                list(ok = TRUE, val = as.numeric(col_val))
             }
 
-            if (is.factor(dat$Time) || is.character(dat$Time)) {
-                converted_t <- suppressWarnings(as.numeric(as.character(dat$Time)))
-                if (any(!is.finite(converted_t[!is.na(dat$Time)]))) {
-                    return(list(success = FALSE, reason = .("Time variable must be a continuous numeric variable, not categorical labels.")))
-                }
-                dat$Time <- converted_t
-            } else {
-                dat$Time <- as.numeric(dat$Time)
-            }
+            y_parsed <- parse_numeric_col(dat$Y, .("Response variable must be a continuous numeric variable, not categorical labels."))
+            if (!isTRUE(y_parsed$ok)) return(list(success = FALSE, reason = y_parsed$reason))
+            dat$Y <- y_parsed$val
+
+            t_parsed <- parse_numeric_col(dat$Time, .("Time variable must be a continuous numeric variable, not categorical labels."))
+            if (!isTRUE(t_parsed$ok)) return(list(success = FALSE, reason = t_parsed$reason))
+            dat$Time <- t_parsed$val
 
             dat$Batch <- as.factor(dat$Batch)
-
             if (isMultifactor) {
                 for (vf in validFactors) dat[[vf]] <- as.factor(dat[[vf]])
-                if (length(validFactors) == 1) {
-                    dat$Combo <- as.factor(dat[[validFactors[1]]])
+                dat$Combo <- if (length(validFactors) == 1) {
+                    as.factor(dat[[validFactors[1]]])
                 } else {
-                    combo_strs <- apply(dat[, validFactors, drop = FALSE], 1, function(r) paste(r, collapse = " | "))
-                    dat$Combo <- as.factor(combo_strs)
+                    as.factor(apply(dat[, validFactors, drop = FALSE], 1, function(r) paste(r, collapse = " | ")))
                 }
                 dat$Cohort <- as.factor(paste(as.character(dat$Batch), as.character(dat$Combo), sep = " @ "))
-                if (length(levels(dat$Combo)) < 2 || length(unique(dat$Batch)) < 2) {
+                if (length(levels(dat$Combo)) < 2) {
                     isMultifactor <- FALSE
+                } else if (length(unique(dat$Batch)) < 2) {
+                    return(list(success = FALSE, reason = .("Multifactor stability analysis requires at least two batches across factor combinations (ICH Q1E Appendix B).")))
                 }
             }
 
@@ -788,13 +795,15 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             dat$Batch <- droplevels(dat$Batch)
             batchLevels <- levels(dat$Batch)
-            k <- length(batchLevels)
-
             t_per_batch <- tapply(dat$Time, dat$Batch, function(tt) length(unique(tt)))
             if (all(t_per_batch < 2)) {
                 return(list(success = FALSE, reason = .("At least one batch must have observations at two or more distinct time points.")))
             }
 
+            list(success = TRUE, dat = dat, batchLevels = batchLevels, k = length(batchLevels), isMultifactor = isMultifactor)
+        },
+
+        .resolveAttrSpecLimits = function(attrDef, dat) {
             trans <- attrDef$trans
             if (trans == "log") {
                 if (any(dat$Y <= 0)) {
@@ -827,16 +836,13 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 usl_trans <- if (!is.null(usl_val) && !is.na(usl_val)) usl_val else Inf
             }
 
-            # Baseline / initial observations out-of-specification check
             t_min <- min(dat$Time)
             initRows <- which(dat$Time == t_min)
             is_init_oos <- FALSE
             if (length(initRows) > 0) {
                 initY <- dat$Y_trans[initRows]
-                if (specType %in% c("lower", "both") && any(initY < lsl_trans)) {
-                    is_init_oos <- TRUE
-                }
-                if (specType %in% c("upper", "both") && any(initY > usl_trans)) {
+                if ((specType %in% c("lower", "both") && any(initY < lsl_trans)) ||
+                    (specType %in% c("upper", "both") && any(initY > usl_trans))) {
                     is_init_oos <- TRUE
                 }
             }
@@ -855,257 +861,217 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 )
             }
 
-            multifactorPool <- NULL
-            if (isMultifactor) {
-                # Multifactor ANCOVA Hierarchical Testing (ICH Q1E Section B.3.2.2.1)
-                fit_full <- stats::lm(Y_trans ~ Cohort * Time, data = dat)
-                fit_cs   <- stats::lm(Y_trans ~ Cohort + Time, data = dat)
-                fit_combo_t <- stats::lm(Y_trans ~ Combo * Time + Batch, data = dat)
-                fit_no_combo_t <- stats::lm(Y_trans ~ Combo + Time + Batch, data = dat)
-                fit_no_b <- stats::lm(Y_trans ~ Combo + Time, data = dat)
-                fit_cl   <- stats::lm(Y_trans ~ Time, data = dat)
+            list(
+                success = TRUE, dat = dat, trans = trans, specType = specType,
+                lsl_val = lsl_val, usl_val = usl_val, lsl_trans = lsl_trans, usl_trans = usl_trans
+            )
+        },
 
-                df_full  <- stats::df.residual(fit_full)
-                rss_full <- sum(stats::residuals(fit_full)^2)
-                mse_full <- if (df_full > 0) rss_full / df_full else NA_real_
+        .extractAnovaComparison = function(m_reduced, m_full) {
+            an <- stats::anova(m_reduced, m_full)
+            df <- an[2, "Df"]
+            ss <- max(0, an[2, "Sum of Sq"])
+            list(
+                df = df, ss = ss,
+                ms = if (!is.na(df) && df > 0) ss / df else 0,
+                f  = an[2, "F"],
+                p  = an[2, "Pr(>F)"]
+            )
+        },
 
-                df_cs  <- stats::df.residual(fit_cs)
-                rss_cs <- sum(stats::residuals(fit_cs)^2)
-                mse_cs <- if (df_cs > 0) rss_cs / df_cs else NA_real_
+        .stabilityModelFromCode = function(code) {
+            namesMap <- c(
+                "1" = .("Separate slopes & separate intercepts (Model 1)"),
+                "2" = .("Common slope & separate intercepts (Model 2)"),
+                "3" = .("Common slope & common intercept (Model 3)")
+            )
+            list(code = code, name = namesMap[[as.character(code)]])
+        },
 
-                df_cl  <- stats::df.residual(fit_cl)
+        .resolveExplicitModelChoice = function(modelChoice) {
+            codeMap <- c(
+                "sep_slopes_sep_int" = 1L,
+                "common_slope_sep_int" = 2L,
+                "common_slope_common_int" = 3L
+            )
+            if (modelChoice %in% names(codeMap)) {
+                return(private$.stabilityModelFromCode(codeMap[[modelChoice]]))
+            }
+            NULL
+        },
+
+        .fitMultifactorModels = function(dat, modelChoice, alphaPool, alphaFactor) {
+            fit_full       <- stats::lm(Y_trans ~ Cohort * Time, data = dat)
+            fit_cs         <- stats::lm(Y_trans ~ Cohort + Time, data = dat)
+            fit_combo_t    <- stats::lm(Y_trans ~ Combo * Time + Batch, data = dat)
+            fit_no_combo_t <- stats::lm(Y_trans ~ Combo + Time + Batch, data = dat)
+            fit_no_b       <- stats::lm(Y_trans ~ Combo + Time, data = dat)
+            fit_cl         <- stats::lm(Y_trans ~ Time, data = dat)
+
+            df_full <- stats::df.residual(fit_full); rss_full <- sum(stats::residuals(fit_full)^2)
+            mse_full <- if (df_full > 0) rss_full / df_full else NA_real_
+            df_cs <- stats::df.residual(fit_cs); rss_cs <- sum(stats::residuals(fit_cs)^2)
+            mse_cs <- if (df_cs > 0) rss_cs / df_cs else NA_real_
+            df_cl <- stats::df.residual(fit_cl); rss_cl <- sum(stats::residuals(fit_cl)^2)
+            mse_cl <- if (df_cl > 0) rss_cl / df_cl else NA_real_
+
+            s1 <- private$.extractAnovaComparison(fit_cs, fit_full)
+            s2 <- private$.extractAnovaComparison(fit_no_combo_t, fit_combo_t)
+            s3 <- private$.extractAnovaComparison(fit_no_b, fit_no_combo_t)
+            s4 <- private$.extractAnovaComparison(fit_cl, fit_no_b)
+
+            sel <- private$.resolveExplicitModelChoice(modelChoice)
+            if (is.null(sel)) {
+                code <- if (is.na(s1$p) || s1$p <= alphaPool || (!is.na(s2$p) && s2$p <= alphaFactor)) {
+                    1L
+                } else if (is.na(s3$p) || s3$p <= alphaPool || (!is.na(s4$p) && s4$p <= alphaFactor)) {
+                    2L
+                } else {
+                    3L
+                }
+                sel <- private$.stabilityModelFromCode(code)
+            }
+
+            multifactorPool <- list(
+                step1 = list(name = .("Step 1: Batch * Factor * Time (Cohort Slopes)"), df = s1$df, ss = s1$ss, ms = s1$ms, f = s1$f, p = s1$p, alpha = alphaPool),
+                step2 = list(name = .("Step 2: Factor * Time (Factor Slopes)"), df = s2$df, ss = s2$ss, ms = s2$ms, f = s2$f, p = s2$p, alpha = alphaFactor),
+                step3 = list(name = .("Step 3: Batch Intercepts"), df = s3$df, ss = s3$ss, ms = s3$ms, f = s3$f, p = s3$p, alpha = alphaPool),
+                step4 = list(name = .("Step 4: Factor Intercepts"), df = s4$df, ss = s4$ss, ms = s4$ms, f = s4$f, p = s4$p, alpha = alphaFactor),
+                resid = list(name = .("Residual Error (Full Model)"), df = df_full, ss = rss_full, ms = mse_full)
+            )
+
+            list(
+                fit_full = fit_full, fit_cs = fit_cs, fit_cl = fit_cl,
+                chosenFit = if (sel$code == 1) fit_full else if (sel$code == 2) fit_cs else fit_cl,
+                selectedModelCode = sel$code, adoptedModelName = sel$name,
+                rss_full = rss_full, df_full = df_full, mse_full = mse_full,
+                rss_cs = rss_cs, df_cs = df_cs, mse_cs = mse_cs,
+                rss_cl = rss_cl, df_cl = df_cl, mse_cl = mse_cl,
+                df_slopes = s1$df, ss_slopes = s1$ss, ms_slopes = s1$ms, f_slopes = s1$f, p_slopes = s1$p,
+                df_ints = s3$df, ss_ints = s3$ss, ms_ints = s3$ms, f_ints = s3$f, p_ints = s3$p,
+                multifactorPool = multifactorPool
+            )
+        },
+
+        .fitStandardModels = function(dat, k, modelChoice, alphaPool) {
+            if (k < 2) {
+                fit_cl <- stats::lm(Y_trans ~ Time, data = dat)
                 rss_cl <- sum(stats::residuals(fit_cl)^2)
+                df_cl  <- stats::df.residual(fit_cl)
                 mse_cl <- if (df_cl > 0) rss_cl / df_cl else NA_real_
+                return(list(
+                    fit_full = fit_cl, fit_cs = fit_cl, fit_cl = fit_cl, chosenFit = fit_cl,
+                    selectedModelCode = 3, adoptedModelName = .("Single batch linear regression"),
+                    rss_full = rss_cl, df_full = df_cl, mse_full = mse_cl,
+                    rss_cs = rss_cl, df_cs = df_cl, mse_cs = mse_cl,
+                    rss_cl = rss_cl, df_cl = df_cl, mse_cl = mse_cl,
+                    df_slopes = NA_integer_, ss_slopes = NA_real_, ms_slopes = NA_real_, f_slopes = NA_real_, p_slopes = NA_real_,
+                    df_ints = NA_integer_, ss_ints = NA_real_, ms_ints = NA_real_, f_ints = NA_real_, p_ints = NA_real_,
+                    multifactorPool = NULL
+                ))
+            }
 
-                # Step 1: Cohort slopes (Batch * Factor * Time, alphaPool = 0.25)
-                an_slopes <- stats::anova(fit_cs, fit_full)
-                df_slopes <- an_slopes[2, "Df"]
-                ss_slopes <- max(0, an_slopes[2, "Sum of Sq"])
-                f_slopes  <- an_slopes[2, "F"]
-                p_slopes  <- an_slopes[2, "Pr(>F)"]
-                ms_slopes <- if (!is.na(df_slopes) && df_slopes > 0) ss_slopes / df_slopes else 0
+            fit_full <- stats::lm(Y_trans ~ Batch * Time, data = dat)
+            fit_cs   <- stats::lm(Y_trans ~ Batch + Time, data = dat)
+            fit_cl   <- stats::lm(Y_trans ~ Time, data = dat)
 
-                # Step 2: Factor slopes (Factor * Time, alphaFactor = 0.05)
-                an_combo_t <- stats::anova(fit_no_combo_t, fit_combo_t)
-                df_combo_t <- an_combo_t[2, "Df"]
-                ss_combo_t <- max(0, an_combo_t[2, "Sum of Sq"])
-                f_combo_t  <- an_combo_t[2, "F"]
-                p_combo_t  <- an_combo_t[2, "Pr(>F)"]
-                ms_combo_t <- if (!is.na(df_combo_t) && df_combo_t > 0) ss_combo_t / df_combo_t else 0
+            rss_full <- sum(stats::residuals(fit_full)^2); df_full <- stats::df.residual(fit_full)
+            mse_full <- if (df_full > 0) rss_full / df_full else NA_real_
+            rss_cs   <- sum(stats::residuals(fit_cs)^2); df_cs <- stats::df.residual(fit_cs)
+            mse_cs   <- if (df_cs > 0) rss_cs / df_cs else NA_real_
+            rss_cl   <- sum(stats::residuals(fit_cl)^2); df_cl <- stats::df.residual(fit_cl)
+            mse_cl   <- if (df_cl > 0) rss_cl / df_cl else NA_real_
 
-                # Step 3: Batch Intercepts (Batch main effect, alphaPool = 0.25)
-                an_b_ints <- stats::anova(fit_no_b, fit_no_combo_t)
-                df_b_ints <- an_b_ints[2, "Df"]
-                ss_b_ints <- max(0, an_b_ints[2, "Sum of Sq"])
-                f_b_ints  <- an_b_ints[2, "F"]
-                p_b_ints  <- an_b_ints[2, "Pr(>F)"]
-                ms_b_ints <- if (!is.na(df_b_ints) && df_b_ints > 0) ss_b_ints / df_b_ints else 0
-
-                # Step 4: Factor Intercepts (Factor main effect, alphaFactor = 0.05)
-                an_f_ints <- stats::anova(fit_cl, fit_no_b)
-                df_f_ints <- an_f_ints[2, "Df"]
-                ss_f_ints <- max(0, an_f_ints[2, "Sum of Sq"])
-                f_f_ints  <- an_f_ints[2, "F"]
-                p_f_ints  <- an_f_ints[2, "Pr(>F)"]
-                ms_f_ints <- if (!is.na(df_f_ints) && df_f_ints > 0) ss_f_ints / df_f_ints else 0
-
-                # Model Selection Strategy
-                if (modelChoice == "sep_slopes_sep_int") {
-                    selectedModelCode <- 1
-                    adoptedModelName  <- .("Separate slopes & separate intercepts (Model 1)")
-                } else if (modelChoice == "common_slope_sep_int") {
-                    selectedModelCode <- 2
-                    adoptedModelName  <- .("Common slope & separate intercepts (Model 2)")
-                } else if (modelChoice == "common_slope_common_int") {
-                    selectedModelCode <- 3
-                    adoptedModelName  <- .("Common slope & common intercept (Model 3)")
-                } else {
-                    if ((!is.na(p_slopes) && p_slopes <= alphaPool) || (!is.na(p_combo_t) && p_combo_t <= alphaFactor)) {
-                        selectedModelCode <- 1
-                        adoptedModelName  <- .("Separate slopes & separate intercepts (Model 1)")
-                    } else if ((!is.na(p_b_ints) && p_b_ints <= alphaPool) || (!is.na(p_f_ints) && p_f_ints <= alphaFactor)) {
-                        selectedModelCode <- 2
-                        adoptedModelName  <- .("Common slope & separate intercepts (Model 2)")
-                    } else {
-                        selectedModelCode <- 3
-                        adoptedModelName  <- .("Common slope & common intercept (Model 3)")
-                    }
-                }
-
-                chosenFit <- if (selectedModelCode == 1) fit_full else if (selectedModelCode == 2) fit_cs else fit_cl
-
-                multifactorPool <- list(
-                    step1 = list(name = .("Step 1: Batch * Factor * Time (Cohort Slopes)"), df = df_slopes, ss = ss_slopes, ms = ms_slopes, f = f_slopes, p = p_slopes, alpha = alphaPool),
-                    step2 = list(name = .("Step 2: Factor * Time (Factor Slopes)"), df = df_combo_t, ss = ss_combo_t, ms = ms_combo_t, f = f_combo_t, p = p_combo_t, alpha = alphaFactor),
-                    step3 = list(name = .("Step 3: Batch Intercepts"), df = df_b_ints, ss = ss_b_ints, ms = ms_b_ints, f = f_b_ints, p = p_b_ints, alpha = alphaPool),
-                    step4 = list(name = .("Step 4: Factor Intercepts"), df = df_f_ints, ss = ss_f_ints, ms = ms_f_ints, f = f_f_ints, p = p_f_ints, alpha = alphaFactor),
-                    resid = list(name = .("Residual Error (Full Model)"), df = df_full, ss = rss_full, ms = mse_full)
-                )
-
-                df_ints <- df_b_ints; ss_ints <- ss_b_ints; ms_ints <- ms_b_ints; f_ints <- f_b_ints; p_ints <- p_b_ints
-            } else if (k < 2) {
-                fit_cl   <- stats::lm(Y_trans ~ Time, data = dat)
-                fit_cs   <- fit_cl
-                fit_full <- fit_cl
-
-                rss_cl   <- sum(stats::residuals(fit_cl)^2)
-                df_cl    <- stats::df.residual(fit_cl)
-                mse_cl   <- if (df_cl > 0) rss_cl / df_cl else NA_real_
-
-                rss_cs   <- rss_cl; df_cs <- df_cl; mse_cs <- mse_cl
-                rss_full <- rss_cl; df_full <- df_cl; mse_full <- mse_cl
-
-                ss_slopes <- NA_real_; df_slopes <- NA_integer_; ms_slopes <- NA_real_; f_slopes <- NA_real_; p_slopes <- NA_real_
-                ss_ints   <- NA_real_; df_ints   <- NA_integer_; ms_ints   <- NA_real_; f_ints   <- NA_real_; p_ints   <- NA_real_
+            sl <- if (df_full > 0 && !is.na(mse_full) && mse_full > 0) {
+                private$.extractAnovaComparison(fit_cs, fit_full)
             } else {
-                fit_full <- stats::lm(Y_trans ~ Batch * Time, data = dat)
-                fit_cs   <- stats::lm(Y_trans ~ Batch + Time, data = dat)
-                fit_cl   <- stats::lm(Y_trans ~ Time, data = dat)
-
-                rss_full <- sum(stats::residuals(fit_full)^2)
-                df_full  <- stats::df.residual(fit_full)
-                mse_full <- if (df_full > 0) rss_full / df_full else NA_real_
-
-                rss_cs   <- sum(stats::residuals(fit_cs)^2)
-                df_cs    <- stats::df.residual(fit_cs)
-                mse_cs   <- if (df_cs > 0) rss_cs / df_cs else NA_real_
-
-                rss_cl   <- sum(stats::residuals(fit_cl)^2)
-                df_cl    <- stats::df.residual(fit_cl)
-                mse_cl   <- if (df_cl > 0) rss_cl / df_cl else NA_real_
-
-                if (df_full > 0 && !is.na(mse_full) && mse_full > 0) {
-                    an_slopes <- stats::anova(fit_cs, fit_full)
-                    df_slopes <- an_slopes[2, "Df"]
-                    ss_slopes <- max(0, an_slopes[2, "Sum of Sq"])
-                    f_slopes  <- an_slopes[2, "F"]
-                    p_slopes  <- an_slopes[2, "Pr(>F)"]
-                    ms_slopes <- if (!is.na(df_slopes) && df_slopes > 0) ss_slopes / df_slopes else 0
-                } else {
-                    ss_slopes <- 0; df_slopes <- 0; ms_slopes <- 0; f_slopes <- NA_real_; p_slopes <- NA_real_
-                }
-
-                if (df_cs > 0 && !is.na(mse_cs) && mse_cs > 0) {
-                    an_ints <- stats::anova(fit_cl, fit_cs)
-                    df_ints <- an_ints[2, "Df"]
-                    ss_ints <- max(0, an_ints[2, "Sum of Sq"])
-                    f_ints  <- an_ints[2, "F"]
-                    p_ints  <- an_ints[2, "Pr(>F)"]
-                    ms_ints <- if (!is.na(df_ints) && df_ints > 0) ss_ints / df_ints else 0
-                } else {
-                    ss_ints <- 0; df_ints <- 0; ms_ints <- 0; f_ints <- NA_real_; p_ints <- NA_real_
-                }
+                list(df = 0, ss = 0, ms = 0, f = NA_real_, p = NA_real_)
+            }
+            it <- if (df_cs > 0 && !is.na(mse_cs) && mse_cs > 0) {
+                private$.extractAnovaComparison(fit_cl, fit_cs)
+            } else {
+                list(df = 0, ss = 0, ms = 0, f = NA_real_, p = NA_real_)
             }
 
-            if (!isMultifactor) {
-                if (k < 2) {
-                    selectedModelCode <- 3
-                    adoptedModelName  <- .("Single batch linear regression")
-                } else if (modelChoice == "sep_slopes_sep_int") {
-                    selectedModelCode <- 1
-                    adoptedModelName  <- .("Separate slopes & separate intercepts (Model 1)")
-                } else if (modelChoice == "common_slope_sep_int") {
-                    selectedModelCode <- 2
-                    adoptedModelName  <- .("Common slope & separate intercepts (Model 2)")
-                } else if (modelChoice == "common_slope_common_int") {
-                    selectedModelCode <- 3
-                    adoptedModelName  <- .("Common slope & common intercept (Model 3)")
+            sel <- private$.resolveExplicitModelChoice(modelChoice)
+            if (is.null(sel)) {
+                code <- if (is.na(sl$p) || sl$p <= alphaPool) {
+                    1L
+                } else if (!is.na(it$p) && it$p <= alphaPool) {
+                    2L
                 } else {
-                    if (is.na(p_slopes)) {
-                        selectedModelCode <- 1
-                        adoptedModelName  <- .("Separate slopes & separate intercepts (Model 1)")
-                    } else if (p_slopes <= alphaPool) {
-                        selectedModelCode <- 1
-                        adoptedModelName  <- .("Separate slopes & separate intercepts (Model 1)")
-                    } else if (!is.na(p_ints) && p_ints <= alphaPool) {
-                        selectedModelCode <- 2
-                        adoptedModelName  <- .("Common slope & separate intercepts (Model 2)")
-                    } else {
-                        selectedModelCode <- 3
-                        adoptedModelName  <- .("Common slope & common intercept (Model 3)")
-                    }
+                    3L
                 }
-
-                chosenFit <- if (selectedModelCode == 1) fit_full else if (selectedModelCode == 2) fit_cs else fit_cl
+                sel <- private$.stabilityModelFromCode(code)
             }
 
-            shelfResults <- if (isMultifactor) {
+            list(
+                fit_full = fit_full, fit_cs = fit_cs, fit_cl = fit_cl,
+                chosenFit = if (sel$code == 1) fit_full else if (sel$code == 2) fit_cs else fit_cl,
+                selectedModelCode = sel$code, adoptedModelName = sel$name,
+                rss_full = rss_full, df_full = df_full, mse_full = mse_full,
+                rss_cs = rss_cs, df_cs = df_cs, mse_cs = mse_cs,
+                rss_cl = rss_cl, df_cl = df_cl, mse_cl = mse_cl,
+                df_slopes = sl$df, ss_slopes = sl$ss, ms_slopes = sl$ms, f_slopes = sl$f, p_slopes = sl$p,
+                df_ints = it$df, ss_ints = it$ss, ms_ints = it$ms, f_ints = it$f, p_ints = it$p,
+                multifactorPool = NULL
+            )
+        },
+
+        .evaluateSingleAttribute = function(
+            attrDef, data, timeName, batchName, factorsList = NULL, alphaPool = 0.25, alphaFactor = 0.05,
+            confLevel = 0.95, modelChoice = "auto", accelCondition = "none", studyDuration = 0
+        ) {
+            prep <- private$.prepareSingleAttrData(attrDef, data, timeName, batchName, factorsList)
+            if (!isTRUE(prep$success)) return(prep)
+
+            lims <- private$.resolveAttrSpecLimits(attrDef, prep$dat)
+            if (!isTRUE(lims$success)) return(lims)
+            dat <- lims$dat
+
+            mod <- if (prep$isMultifactor) {
+                private$.fitMultifactorModels(dat, modelChoice, alphaPool, alphaFactor)
+            } else {
+                private$.fitStandardModels(dat, prep$k, modelChoice, alphaPool)
+            }
+
+            shelfResults <- if (prep$isMultifactor) {
                 private$.computeMultifactorShelfLife(
-                    dat = dat,
-                    selectedModelCode = selectedModelCode,
-                    fit_full = fit_full,
-                    fit_cs = fit_cs,
-                    fit_cl = fit_cl,
-                    mse_full = mse_full,
-                    df_full = df_full,
-                    specType = specType,
-                    lsl_trans = lsl_trans,
-                    usl_trans = usl_trans,
-                    confLevel = confLevel,
-                    trans = trans,
-                    adoptedModelName = adoptedModelName,
-                    studyDuration = studyDuration,
+                    dat = dat, selectedModelCode = mod$selectedModelCode,
+                    fit_full = mod$fit_full, fit_cs = mod$fit_cs, fit_cl = mod$fit_cl,
+                    mse_full = mod$mse_full, df_full = mod$df_full,
+                    specType = lims$specType, lsl_trans = lims$lsl_trans, usl_trans = lims$usl_trans,
+                    confLevel = confLevel, trans = lims$trans,
+                    adoptedModelName = mod$adoptedModelName, studyDuration = studyDuration,
                     accelCondition = accelCondition
                 )
             } else {
                 private$.computeShelfLife(
-                dat = dat,
-                batchLevels = batchLevels,
-                selectedModelCode = selectedModelCode,
-                fit_full = fit_full,
-                fit_cs = fit_cs,
-                fit_cl = fit_cl,
-                mse_full = mse_full,
-                df_full = df_full,
-                specType = specType,
-                lsl_trans = lsl_trans,
-                usl_trans = usl_trans,
-                confLevel = confLevel,
-                trans = trans
-            )
+                    dat = dat, batchLevels = prep$batchLevels, selectedModelCode = mod$selectedModelCode,
+                    fit_full = mod$fit_full, fit_cs = mod$fit_cs, fit_cl = mod$fit_cl,
+                    mse_full = mod$mse_full, df_full = mod$df_full,
+                    specType = lims$specType, lsl_trans = lims$lsl_trans, usl_trans = lims$usl_trans,
+                    confLevel = confLevel, trans = lims$trans
+                )
             }
 
-            return(list(
-                attrDef = attrDef,
-                dat = dat,
-                batchLevels = batchLevels,
-                k = k,
-                selectedModelCode = selectedModelCode,
-                adoptedModelName = adoptedModelName,
-                fit_full = fit_full,
-                fit_cs = fit_cs,
-                fit_cl = fit_cl,
-                chosenFit = chosenFit,
-                rss_full = rss_full,
-                df_full = df_full,
-                mse_full = mse_full,
-                rss_cs = rss_cs,
-                df_cs = df_cs,
-                mse_cs = mse_cs,
-                rss_cl = rss_cl,
-                df_cl = df_cl,
-                mse_cl = mse_cl,
-                df_slopes = df_slopes,
-                ss_slopes = ss_slopes,
-                ms_slopes = ms_slopes,
-                f_slopes = f_slopes,
-                p_slopes = p_slopes,
-                df_ints = df_ints,
-                ss_ints = ss_ints,
-                ms_ints = ms_ints,
-                f_ints = f_ints,
-                p_ints = p_ints,
+            list(
+                attrDef = attrDef, dat = dat, batchLevels = prep$batchLevels, k = prep$k,
+                selectedModelCode = mod$selectedModelCode, adoptedModelName = mod$adoptedModelName,
+                fit_full = mod$fit_full, fit_cs = mod$fit_cs, fit_cl = mod$fit_cl, chosenFit = mod$chosenFit,
+                rss_full = mod$rss_full, df_full = mod$df_full, mse_full = mod$mse_full,
+                rss_cs = mod$rss_cs, df_cs = mod$df_cs, mse_cs = mod$mse_cs,
+                rss_cl = mod$rss_cl, df_cl = mod$df_cl, mse_cl = mod$mse_cl,
+                df_slopes = mod$df_slopes, ss_slopes = mod$ss_slopes, ms_slopes = mod$ms_slopes,
+                f_slopes = mod$f_slopes, p_slopes = mod$p_slopes,
+                df_ints = mod$df_ints, ss_ints = mod$ss_ints, ms_ints = mod$ms_ints,
+                f_ints = mod$f_ints, p_ints = mod$p_ints,
                 shelfResults = shelfResults,
-                specType = specType,
-                lsl_val = lsl_val,
-                usl_val = usl_val,
-                lsl_trans = lsl_trans,
-                usl_trans = usl_trans,
-                trans = trans,
-                isMultifactor = isMultifactor,
-                multifactorPool = multifactorPool,
+                specType = lims$specType, lsl_val = lims$lsl_val, usl_val = lims$usl_val,
+                lsl_trans = lims$lsl_trans, usl_trans = lims$usl_trans, trans = lims$trans,
+                isMultifactor = prep$isMultifactor, multifactorPool = mod$multifactorPool,
                 success = TRUE
-            ))
+            )
         },
 
         .populatePoolTable = function(
@@ -1419,14 +1385,14 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             if (storageCond == "room") {
                 storageDisplay <- .("Room Temperature (25°C / 60% RH or 30°C / 65% RH)")
-                if (littleChange) {
-                    extrapCap <- min(2 * t_dur, t_dur + 12)
-                    capFormula <- "min(2Y, Y + 12 mo)"
-                    branchTitle <- .("Room Temp: Little or no change / variability (ICH Q1E Section 2.4.1.1)")
-                    guidelineRef <- "ICH Q1E Appendix A.1, Section 2.4.1.1"
-                } else if (accelResult == "no_change") {
+                if (accelResult == "no_change") {
                     accelDisplay <- .("No significant change at accelerated condition (6 mo)")
-                    if (supportingData) {
+                    if (littleChange) {
+                        extrapCap <- min(2 * t_dur, t_dur + 12)
+                        capFormula <- "min(2Y, Y + 12 mo)"
+                        branchTitle <- .("Room Temp: Little or no change / variability (ICH Q1E Section 2.4.1.1)")
+                        guidelineRef <- "ICH Q1E Appendix A.1, Section 2.4.1.1"
+                    } else if (supportingData) {
                         extrapCap <- min(2 * t_dur, t_dur + 12)
                         capFormula <- "min(2Y, Y + 12 mo)"
                         branchTitle <- .("Room Temp: No significant change at accelerated condition (ICH Q1E App. A.1)")
@@ -1529,7 +1495,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                             prop = private$.formatNum(proposedShelfLife, 1),
                             cap = private$.formatNum(extrapCap, 1)
                         )
-                    } else if (!supportingData && !littleChange) {
+                    } else if (grepl("without supporting data", capFormula, fixed = TRUE)) {
                         proposedVerdict <- jmvcore::format(
                             .("Not Supported: Supporting data required for extrapolation beyond {dur} months (ICH Q1E Section 2.4.1.2)"),
                             dur = private$.formatNum(t_dur, 1)
@@ -1580,24 +1546,33 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             dt <- shelfRes$decisionTree
             if (is.null(dt)) return()
 
+            storage_gl <- if (identical(dt$storageCond, "refrigerated")) {
+                "ICH Q1A (R2) / ICH Q1E Section 2.5"
+            } else if (identical(dt$storageCond, "frozen")) {
+                "ICH Q1A (R2) / ICH Q1E Section 2.6"
+            } else {
+                "ICH Q1A (R2) / ICH Q1E Section 2.4"
+            }
+            accel_gl <- if (!is.null(dt$guidelineRef) && nzchar(dt$guidelineRef)) dt$guidelineRef else "ICH Q1E Appendix A, Section 2.4.2.1"
+
             rows_data <- list(
                 list(
                     param = .("Intended Storage Condition"),
                     source = .("User Protocol Input"),
                     value = dt$storageCondDisplay,
-                    guideline = "ICH Q1A (R2) / ICH Q1E Section 2.4.2"
+                    guideline = storage_gl
                 ),
                 list(
                     param = .("Long-term Study Duration (Y)"),
                     source = .("Study Data Coverage"),
-                    value = paste0(private$.formatNum(dt$t_dur, 1), " ", .("months")),
+                    value = jmvcore::format(.("{val} months"), val = private$.formatNum(dt$t_dur, 1)),
                     guideline = .("Baseline observation duration Y")
                 ),
                 list(
                     param = .("Accelerated Testing Outcome"),
                     source = .("User Protocol Input"),
                     value = dt$accelDisplay,
-                    guideline = "ICH Q1E Appendix A, Section 2.4.2.1"
+                    guideline = accel_gl
                 ),
                 list(
                     param = .("Intermediate Testing Outcome"),
@@ -1626,19 +1601,19 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 list(
                     param = .("Extrapolation Ceiling"),
                     source = .("Regulatory Ceiling"),
-                    value = paste0(private$.formatNum(dt$extrapCap, 1), " ", .("months"), " (", dt$capFormula, ")"),
+                    value = jmvcore::format(.("{val} months ({rule})"), val = private$.formatNum(dt$extrapCap, 1), rule = dt$capFormula),
                     guideline = .("Maximum conditional extension limit")
                 ),
                 list(
                     param = .("Governing Statistical Shelf Life"),
                     source = .("ANCOVA Regression Fit"),
-                    value = if (is.na(dt$statShelf)) .("Undetermined") else if (is.infinite(dt$statShelf)) paste0("> 240 ", .("months"), " (", .("no degradation"), ")") else paste0(private$.formatNum(dt$statShelf, 1), " ", .("months")),
+                    value = if (is.na(dt$statShelf)) .("Undetermined") else if (is.infinite(dt$statShelf)) .("> 240 months (no degradation)") else jmvcore::format(.("{val} months"), val = private$.formatNum(dt$statShelf, 1)),
                     guideline = jmvcore::format(.("ICH Q1E Appendix B / {conf}% Confidence Bound"), conf = round(self$options$confLevel * 100))
                 ),
                 list(
                     param = .("ICH Q1E Permitted Shelf Life"),
                     source = .("Regulatory Verdict"),
-                    value = if (is.na(dt$ichShelf)) .("Undetermined") else paste0(private$.formatNum(dt$ichShelf, 1), " ", .("months")),
+                    value = if (is.na(dt$ichShelf)) .("Undetermined") else jmvcore::format(.("{val} months"), val = private$.formatNum(dt$ichShelf, 1)),
                     guideline = .("min(Statistical Shelf Life, Extrapolation Ceiling)")
                 )
             )
@@ -1647,7 +1622,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 rows_data[[length(rows_data) + 1]] <- list(
                     param = .("Proposed / Target Shelf Life"),
                     source = .("User Target Specification"),
-                    value = paste0(private$.formatNum(dt$proposedShelfLife, 1), " ", .("months"), " – ", dt$proposedVerdict),
+                    value = jmvcore::format(.("{val} months – {verdict}"), val = private$.formatNum(dt$proposedShelfLife, 1), verdict = dt$proposedVerdict),
                     guideline = "ICH Q1E Section B.2.1 / Section B.3.1"
                 )
             }
@@ -1720,13 +1695,10 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     } else if (b_0 < lsl_trans) {
                         cross_lower <- 0.0 # Out of specification at time zero
                     } else if (b_far <= lsl_trans) {
-                        tryCatch({
+                        cross_lower <- tryCatch({
                             f_root_lower <- function(t) calcBound(batch_i, t, modelCode, "lower") - lsl_trans
-                            r_res <- stats::uniroot(f_root_lower, interval = c(0, 240), tol = 1e-4)
-                            cross_lower <- r_res$root
-                        }, error = function(e) {
-                            cross_lower <- NA_real_
-                        })
+                            stats::uniroot(f_root_lower, interval = c(0, 240), tol = 1e-4)$root
+                        }, error = function(e) NA_real_)
                     } else {
                         cross_lower <- Inf # No crossing within 240 months
                     }
@@ -1740,13 +1712,10 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     } else if (b_0 > usl_trans) {
                         cross_upper <- 0.0
                     } else if (b_far >= usl_trans) {
-                        tryCatch({
+                        cross_upper <- tryCatch({
                             f_root_upper <- function(t) calcBound(batch_i, t, modelCode, "upper") - usl_trans
-                            r_res <- stats::uniroot(f_root_upper, interval = c(0, 240), tol = 1e-4)
-                            cross_upper <- r_res$root
-                        }, error = function(e) {
-                            cross_upper <- NA_real_
-                        })
+                            stats::uniroot(f_root_upper, interval = c(0, 240), tol = 1e-4)$root
+                        }, error = function(e) NA_real_)
                     } else {
                         cross_upper <- Inf
                     }
@@ -1959,7 +1928,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
 
             table$addRow(rowKey = "overall", values = list(
-                batch = paste0("<b>", .("OVERALL / PROPOSED"), "</b>"),
+                batch = paste0("<b>", .("Overall / Proposed"), "</b>"),
                 model = adoptedModelName,
                 intercept = NA_real_,
                 slope = NA_real_,
@@ -1977,7 +1946,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (!is.null(propShelfVal) && !is.na(propShelfVal) && propShelfVal > 0 && !is.null(shelfRes$decisionTree)) {
                 table$setNote(
                     "proposed_eval_note",
-                    paste0(paste0("<b>", .("Proposed Shelf Life Assessment"), ":</b> "), shelfRes$decisionTree$proposedVerdict)
+                    jmvcore::format(.("<b>Proposed Shelf Life Assessment:</b> {verdict}"), verdict = shelfRes$decisionTree$proposedVerdict)
                 )
             } else {
                 table$setNote("proposed_eval_note", NULL)
@@ -2016,22 +1985,294 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
         },
 
+        .buildPredGridDf = function(
+            dat, batchLevels, selectedModelCode, fit_cs, fit_cl, mse_full, df_full,
+            specType, confLevel, trans, t_grid
+        ) {
+            pred_list <- list()
+            for (b in batchLevels) {
+                b_res <- private$.calcBound(
+                    batch_i = b, t_eval = t_grid, modelCode = selectedModelCode,
+                    dat = dat, batchLevels = batchLevels, fit_cs = fit_cs, fit_cl = fit_cl,
+                    mse_full = mse_full, df_full = df_full, specType = specType, confLevel = confLevel
+                )
+                y_mean <- b_res$fit
+                b_lower <- if (specType == "upper") y_mean else b_res$lower
+                b_upper <- if (specType == "lower") y_mean else b_res$upper
+
+                if (trans == "log") {
+                    y_disp <- exp(y_mean); l_disp <- exp(b_lower); u_disp <- exp(b_upper)
+                } else {
+                    y_disp <- y_mean; l_disp <- b_lower; u_disp <- b_upper
+                }
+
+                pred_list[[b]] <- data.frame(
+                    Time = t_grid,
+                    Batch = factor(b, levels = batchLevels),
+                    Fit = y_disp,
+                    Lower = l_disp,
+                    Upper = u_disp
+                )
+            }
+            do.call(rbind, pred_list)
+        },
+
+        .populateShelfAndStabStates = function(
+            obs_df, pred_df, shelfResults, specType, lsl_val, usl_val, confLevel,
+            selectedModelCode, batchLevels, timeName, depName, batchName, t_max_plot
+        ) {
+            ov_ich       <- shelfResults$overallIchShelf
+            ov_stat      <- shelfResults$overallStatShelf
+            t_dur        <- shelfResults$t_dur
+            extrapCap    <- shelfResults$extrapCap
+            extrapActive <- shelfResults$extrapActive
+            b_lim        <- shelfResults$limitingBatch
+            lim_stat     <- if (!is.na(b_lim)) shelfResults$batchRows[[b_lim]]$statShelf else NA_real_
+            propShelfVal <- self$options$proposedShelfLife
+
+            self$results$stabPlot$setState(list(
+                obs_df = obs_df, pred_df = pred_df, proposedShelfLife = propShelfVal,
+                specType = specType, lsl = lsl_val, usl = usl_val,
+                ov_ich = ov_ich, ov_stat = ov_stat, limitingBatch = b_lim,
+                limiting_stat_shelf = lim_stat, extrapCap = extrapCap, extrapActive = extrapActive,
+                modelCode = selectedModelCode, timeName = timeName, depName = depName,
+                batchName = batchName, batchLevels = batchLevels
+            ))
+
+            shelf_batch_list <- list()
+            for (b in names(shelfResults$batchRows)) {
+                it <- shelfResults$batchRows[[b]]
+                is_inf <- is.infinite(it$statShelf)
+                s_stat_val <- if (is.na(it$statShelf) || is_inf) NA_real_ else it$statShelf
+                s_ich_val  <- if (is.na(it$statShelf)) NA_real_ else if (is_inf) extrapCap else min(it$statShelf, extrapCap)
+                is_lim_b   <- (!is.na(b_lim) && b == b_lim && length(shelfResults$batchRows) > 1 && selectedModelCode != 3)
+
+                shelf_batch_list[[b]] <- data.frame(
+                    Batch = b, StatShelf = s_stat_val, IchShelf = s_ich_val,
+                    Limiting = is_lim_b, IsInfinite = is_inf, stringsAsFactors = FALSE
+                )
+            }
+            shelf_batch_df <- do.call(rbind, shelf_batch_list)
+
+            self$results$shelfPlot$setState(list(
+                shelf_batch_df = shelf_batch_df, proposedShelfLife = propShelfVal,
+                ov_stat = ov_stat, ov_ich = ov_ich, limitingBatch = b_lim,
+                extrapCap = extrapCap, extrapActive = extrapActive, t_dur = t_dur,
+                batchLevels = batchLevels, batchName = batchName, timeName = timeName
+            ))
+
+            self$results$facetPlot$setState(list(
+                obs_df = obs_df, pred_df = pred_df, shelf_batch_df = shelf_batch_df,
+                specType = specType, lsl = lsl_val, usl = usl_val, confLevel = confLevel,
+                batchLevels = batchLevels, depName = depName, timeName = timeName,
+                batchName = batchName, t_max_plot = t_max_plot
+            ))
+        },
+
+        .populateBatchPlotStates = function(
+            obs_df, pred_df, shelfResults, batchLevels, selectedModelCode,
+            specType, lsl_val, usl_val, confLevel, trans, t_max_plot, timeName, depName
+        ) {
+            if (!isTRUE(self$options$showBatchPlots)) return()
+
+            batchPlotsGroup <- self$results$batchPlots
+            b_cols <- jmvcore::colorPalette(n = max(1L, length(batchLevels)), pal = "jmv", type = "fill")
+            extrapCap <- shelfResults$extrapCap
+            propShelfVal <- self$options$proposedShelfLife
+
+            for (idx in seq_along(batchLevels)) {
+                b <- batchLevels[idx]
+                if (!(b %in% batchPlotsGroup$itemKeys)) {
+                    batchPlotsGroup$addItem(key = b)
+                }
+                if (b %in% batchPlotsGroup$itemKeys) {
+                    b_col <- b_cols[((idx - 1) %% length(b_cols)) + 1]
+                    b_row <- shelfResults$batchRows[[b]]
+                    b_stat_shelf <- if (!is.null(b_row$statShelf)) b_row$statShelf else NA_real_
+                    b_ich_shelf  <- if (!is.null(b_row$ichShelf)) b_row$ichShelf else NA_real_
+                    b_intercept  <- if (!is.null(b_row$intercept)) b_row$intercept else NA_real_
+                    b_slope      <- if (!is.null(b_row$slope)) b_row$slope else NA_real_
+
+                    b_item <- batchPlotsGroup$get(key = b)
+                    b_item$setTitle(jmvcore::format(.("Shelf Life Plot for Batch {batch}"), batch = b))
+                    b_item$setState(list(
+                        batch = b, batchIndex = idx, nBatches = length(batchLevels), batchColor = b_col,
+                        obs_df = obs_df[obs_df$Batch == b, , drop = FALSE],
+                        pred_df = pred_df[pred_df$Batch == b, , drop = FALSE],
+                        specType = specType, lsl = lsl_val, usl = usl_val,
+                        statShelf = b_stat_shelf, ichShelf = b_ich_shelf,
+                        intercept = b_intercept, slope = b_slope, extrapCap = extrapCap,
+                        extrapActive = isTRUE(!is.na(b_stat_shelf) && b_stat_shelf > extrapCap),
+                        modelCode = selectedModelCode, timeName = timeName, depName = depName,
+                        confLevel = confLevel, t_max_plot = t_max_plot, trans = trans,
+                        proposedShelfLife = propShelfVal
+                    ))
+                }
+            }
+        },
+
+        .extractTimeSlopeCi = function(fit_obj, alpha_rate) {
+            sm <- summary(fit_obj)$coefficients
+            if (!("Time" %in% rownames(sm))) {
+                return(list(slope = NA_real_, low = NA_real_, upp = NA_real_))
+            }
+            slope <- sm["Time", "Estimate"]
+            se    <- sm["Time", "Std. Error"]
+            df_r  <- fit_obj$df.residual
+            tcrit <- if (df_r > 0) stats::qt(1 - alpha_rate / 2, df = df_r) else stats::qnorm(1 - alpha_rate / 2)
+            list(slope = slope, low = slope - tcrit * se, upp = slope + tcrit * se)
+        },
+
+        .populateRatePlotState = function(
+            dat, batchLevels, fit_cs, fit_cl, p_slopes, f_slopes, alphaPool, confLevel,
+            depName, timeName, batchName
+        ) {
+            k <- length(batchLevels)
+            alpha_rate <- 1 - confLevel
+            unit_col <- if ("Cohort" %in% names(dat) && all(levels(dat$Cohort) %in% batchLevels)) dat$Cohort else dat$Batch
+
+            batch_rate_list <- list()
+            for (b in batchLevels) {
+                sub_d <- dat[unit_col == b, , drop = FALSE]
+                ci_b <- if (length(unique(sub_d$Time)) >= 2) {
+                    private$.extractTimeSlopeCi(stats::lm(Y_trans ~ Time, data = sub_d), alpha_rate)
+                } else {
+                    list(slope = NA_real_, low = NA_real_, upp = NA_real_)
+                }
+                batch_rate_list[[b]] <- data.frame(
+                    Batch = b, Slope = ci_b$slope, Lower = ci_b$low, Upper = ci_b$upp,
+                    Type = .("Individual Batch"), stringsAsFactors = FALSE
+                )
+            }
+            df_rates <- do.call(rbind, batch_rate_list)
+
+            ci_cs <- if (k >= 2 && "Time" %in% names(stats::coef(fit_cs))) {
+                private$.extractTimeSlopeCi(fit_cs, alpha_rate)
+            } else if (k == 1 && "Time" %in% names(stats::coef(fit_cl))) {
+                private$.extractTimeSlopeCi(fit_cl, alpha_rate)
+            } else {
+                list(slope = NA_real_, low = NA_real_, upp = NA_real_)
+            }
+
+            self$results$ratePlot$setState(list(
+                df_rates = df_rates, cs_slope = ci_cs$slope, cs_low = ci_cs$low, cs_upp = ci_cs$upp,
+                p_slopes = p_slopes, f_slopes = f_slopes, alphaPool = alphaPool, confLevel = confLevel,
+                k = k, depName = depName, timeName = timeName, batchName = batchName, batchLevels = batchLevels
+            ))
+        },
+
+        .populatePredPlotState = function(
+            dat, obs_df, batchLevels, selectedModelCode, fit_cs, fit_cl,
+            mse_full, df_full, mse_cs, mse_cl, shelfResults,
+            specType, lsl_val, usl_val, lsl_trans, usl_trans, confLevel, trans,
+            t_grid, depName, timeName, batchName
+        ) {
+            ov_ich   <- shelfResults$overallIchShelf
+            t_dur    <- shelfResults$t_dur
+            b_lim    <- shelfResults$limitingBatch
+            b_target <- if (!is.na(b_lim) && nzchar(b_lim)) b_lim else batchLevels[1]
+            t_star   <- if (!is.na(ov_ich) && !is.infinite(ov_ich) && ov_ich > 0) ov_ich else t_dur
+
+            res_grid <- private$.calcBound(
+                batch_i = b_target, t_eval = t_grid, modelCode = selectedModelCode,
+                dat = dat, batchLevels = batchLevels, fit_cs = fit_cs, fit_cl = fit_cl,
+                mse_full = mse_full, df_full = df_full, specType = specType, confLevel = confLevel
+            )
+            res_star <- private$.calcBound(
+                batch_i = b_target, t_eval = t_star, modelCode = selectedModelCode,
+                dat = dat, batchLevels = batchLevels, fit_cs = fit_cs, fit_cl = fit_cl,
+                mse_full = mse_full, df_full = df_full, specType = specType, confLevel = confLevel
+            )
+
+            slope_lim <- if (selectedModelCode == 1) {
+                sub_lim <- if ("Cohort" %in% names(dat) && b_target %in% dat$Cohort) {
+                    dat[dat$Cohort == b_target, , drop = FALSE]
+                } else {
+                    dat[dat$Batch == b_target, , drop = FALSE]
+                }
+                if (nrow(sub_lim) >= 2) stats::coef(stats::lm(Y_trans ~ Time, data = sub_lim))["Time"] else NA_real_
+            } else if (selectedModelCode == 2) {
+                stats::coef(fit_cs)["Time"]
+            } else {
+                stats::coef(fit_cl)["Time"]
+            }
+
+            mse_pi <- if (selectedModelCode == 1) mse_full else if (selectedModelCode == 2) mse_cs else mse_cl
+            df_pi  <- res_grid$df
+            tcrit_pi <- if (specType == "both") {
+                if (df_pi > 0) stats::qt(1 - (1 - confLevel) / 2, df = df_pi) else 1.96
+            } else {
+                if (df_pi > 0) stats::qt(confLevel, df = df_pi) else 1.645
+            }
+
+            y_fit_pi   <- res_grid$fit
+            se_mean_pi <- res_grid$se.fit
+            se_pred_pi <- if (!is.na(mse_pi) && mse_pi > 0) sqrt(mse_pi + se_mean_pi^2) else se_mean_pi
+
+            ci_low_pi <- y_fit_pi - tcrit_pi * se_mean_pi
+            ci_upp_pi <- y_fit_pi + tcrit_pi * se_mean_pi
+            pi_low_pi <- y_fit_pi - tcrit_pi * se_pred_pi
+            pi_upp_pi <- y_fit_pi + tcrit_pi * se_pred_pi
+
+            if (trans == "log") {
+                y_fit_pi  <- exp(y_fit_pi)
+                ci_low_pi <- exp(ci_low_pi); ci_upp_pi <- exp(ci_upp_pi)
+                pi_low_pi <- exp(pi_low_pi); pi_upp_pi <- exp(pi_upp_pi)
+            }
+
+            df_env <- data.frame(
+                Time = t_grid, Fit = y_fit_pi,
+                CI_Low = ci_low_pi, CI_Upp = ci_upp_pi,
+                PI_Low = pi_low_pi, PI_Upp = pi_upp_pi
+            )
+
+            se_star_pi <- if (!is.na(mse_pi) && mse_pi > 0) sqrt(mse_pi + res_star$se.fit^2) else res_star$se.fit
+            margin_srl <- tcrit_pi * se_star_pi
+            srl_lower <- NULL
+            srl_upper <- NULL
+            if (specType %in% c("lower", "both") && !is.null(lsl_val) && is.finite(lsl_trans)) {
+                srl_l_t <- lsl_trans - slope_lim * t_star + margin_srl
+                srl_lower <- if (trans == "log") exp(srl_l_t) else srl_l_t
+            }
+            if (specType %in% c("upper", "both") && !is.null(usl_val) && is.finite(usl_trans)) {
+                srl_u_t <- usl_trans - slope_lim * t_star - margin_srl
+                srl_upper <- if (trans == "log") exp(srl_u_t) else srl_u_t
+            }
+
+            self$results$predPlot$setState(list(
+                obs_df = obs_df, df_env = df_env, srl_lower = srl_lower, srl_upper = srl_upper,
+                specType = specType, lsl = lsl_val, usl = usl_val, ov_ich = ov_ich,
+                t_star = t_star, b_lim = b_lim, b_target = b_target,
+                selectedModelCode = selectedModelCode, depName = depName,
+                timeName = timeName, batchName = batchName, k = length(batchLevels)
+            ))
+        },
+
+        .populateDiagPlotState = function(chosenFit, dat, timeName, depName, batchName) {
+            diag_fitted <- stats::fitted(chosenFit)
+            diag_resid  <- stats::residuals(chosenFit)
+            diag_rstandard <- tryCatch(stats::rstandard(chosenFit), error = function(e) diag_resid / stats::sd(diag_resid))
+            df_diag <- data.frame(
+                Fitted = diag_fitted,
+                Residuals = diag_resid,
+                StdResiduals = diag_rstandard,
+                SqrtAbsStdRes = sqrt(abs(diag_rstandard)),
+                Time = dat$Time,
+                Batch = dat$Batch
+            )
+            self$results$diagPlot$setState(list(
+                df_diag = df_diag, timeName = timeName, depName = depName, batchName = batchName
+            ))
+        },
+
         .preparePlotStates = function(
             dat, batchLevels, selectedModelCode, fit_full, fit_cs, fit_cl, chosenFit,
             mse_full, df_full, mse_cs, df_cs, mse_cl, df_cl,
             shelfResults, specType, lsl_val, usl_val, lsl_trans, usl_trans, trans,
             depName, timeName, batchName, alphaPool, confLevel, p_slopes, f_slopes
         ) {
-            ov_ich   <- shelfResults$overallIchShelf
-            ov_stat  <- shelfResults$overallStatShelf
-            t_dur    <- shelfResults$t_dur
-            extrapCap <- shelfResults$extrapCap
-            extrapActive <- shelfResults$extrapActive
-            b_lim    <- shelfResults$limitingBatch
-            lim_stat <- if (!is.na(b_lim)) shelfResults$batchRows[[b_lim]]$statShelf else NA_real_
-            k        <- length(batchLevels)
-
-            # Determine maximum batch statistical shelf life so plot curves reach intersections
+            ov_ich <- shelfResults$overallIchShelf
+            t_dur  <- shelfResults$t_dur
             all_batch_shelves <- vapply(shelfResults$batchRows, function(r) {
                 if (!is.null(r$statShelf) && is.finite(r$statShelf) && !is.na(r$statShelf)) r$statShelf else NA_real_
             }, numeric(1))
@@ -2045,391 +2286,35 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 36
             )
             t_grid <- seq(0, t_max_plot, length.out = 200)
-            alpha  <- 1 - confLevel
-            is_two_sided <- (specType == "both")
 
-            # Precalculate predictions and bounds for stabPlot and facetPlot
-            pred_list <- list()
-            for (b in batchLevels) {
-                b_res <- private$.calcBound(
-                    batch_i = b,
-                    t_eval = t_grid,
-                    modelCode = selectedModelCode,
-                    dat = dat,
-                    batchLevels = batchLevels,
-                    fit_cs = fit_cs,
-                    fit_cl = fit_cl,
-                    mse_full = mse_full,
-                    df_full = df_full,
-                    specType = specType,
-                    confLevel = confLevel
-                )
-                y_mean <- b_res$fit
-
-                if (specType == "lower") {
-                    b_lower <- b_res$lower
-                    b_upper <- y_mean
-                } else if (specType == "upper") {
-                    b_lower <- y_mean
-                    b_upper <- b_res$upper
-                } else {
-                    b_lower <- b_res$lower
-                    b_upper <- b_res$upper
-                }
-
-                if (trans == "log") {
-                    y_disp <- exp(y_mean)
-                    l_disp <- exp(b_lower)
-                    u_disp <- exp(b_upper)
-                } else {
-                    y_disp <- y_mean
-                    l_disp <- b_lower
-                    u_disp <- b_upper
-                }
-
-                pred_list[[b]] <- data.frame(
-                    Time = t_grid,
-                    Batch = factor(b, levels = batchLevels),
-                    Fit = y_disp,
-                    Lower = l_disp,
-                    Upper = u_disp
-                )
-            }
-            pred_df <- do.call(rbind, pred_list)
-            obs_df  <- data.frame(Time = dat$Time, Y = dat$Y, Batch = if ("Cohort" %in% names(dat) && all(levels(dat$Cohort) %in% batchLevels)) dat$Cohort else dat$Batch)
-
-            propShelfVal <- self$options$proposedShelfLife
-
-            # 1. stabPlotState
-            stabPlotState <- list(
-                obs_df = obs_df,
-                pred_df = pred_df,
-                proposedShelfLife = propShelfVal,
-                specType = specType,
-                lsl = lsl_val,
-                usl = usl_val,
-                ov_ich = ov_ich,
-                ov_stat = ov_stat,
-                limitingBatch = b_lim,
-                limiting_stat_shelf = lim_stat,
-                extrapCap = extrapCap,
-                extrapActive = extrapActive,
-                modelCode = selectedModelCode,
-                timeName = timeName,
-                depName = depName,
-                batchName = batchName,
-                batchLevels = batchLevels
+            pred_df <- private$.buildPredGridDf(
+                dat, batchLevels, selectedModelCode, fit_cs, fit_cl, mse_full, df_full,
+                specType, confLevel, trans, t_grid
             )
-            self$results$stabPlot$setState(stabPlotState)
-
-            # 2. shelfPlotState
-            shelf_batch_list <- list()
-            for (b in names(shelfResults$batchRows)) {
-                it <- shelfResults$batchRows[[b]]
-                is_inf <- is.infinite(it$statShelf)
-                s_stat_val <- if (is.na(it$statShelf) || is_inf) NA_real_ else it$statShelf
-                s_ich_val  <- if (is.na(it$statShelf)) NA_real_ else if (is_inf) extrapCap else min(it$statShelf, extrapCap)
-                is_lim_b   <- (!is.na(b_lim) && b == b_lim && length(shelfResults$batchRows) > 1 && selectedModelCode != 3)
-
-                shelf_batch_list[[b]] <- data.frame(
-                    Batch = b,
-                    StatShelf = s_stat_val,
-                    IchShelf  = s_ich_val,
-                    Limiting  = is_lim_b,
-                    IsInfinite = is_inf,
-                    stringsAsFactors = FALSE
-                )
-            }
-            shelf_batch_df <- do.call(rbind, shelf_batch_list)
-
-            shelfPlotState <- list(
-                shelf_batch_df = shelf_batch_df,
-                proposedShelfLife = propShelfVal,
-                ov_stat = ov_stat,
-                ov_ich = ov_ich,
-                limitingBatch = b_lim,
-                extrapCap = extrapCap,
-                extrapActive = extrapActive,
-                t_dur = t_dur,
-                batchLevels = batchLevels,
-                batchName = batchName,
-                timeName = timeName
-            )
-            self$results$shelfPlot$setState(shelfPlotState)
-
-            # 3. facetPlotState
-            facetPlotState <- list(
-                obs_df = obs_df,
-                pred_df = pred_df,
-                shelf_batch_df = shelf_batch_df,
-                specType = specType,
-                lsl = lsl_val,
-                usl = usl_val,
-                confLevel = confLevel,
-                batchLevels = batchLevels,
-                depName = depName,
-                timeName = timeName,
-                batchName = batchName,
-                t_max_plot = t_max_plot
-            )
-            self$results$facetPlot$setState(facetPlotState)
-
-            # 3b. batchPlotsState (Minitab-style individual standalone plots per batch)
-            if (isTRUE(self$options$showBatchPlots)) {
-                batchPlotsGroup <- self$results$batchPlots
-
-                b_cols <- c("#1B4F72", "#922B21", "#1E8449", "#7D3C98", "#D35400", "#16A085", "#2C3E50", "#B7950B")
-                if (length(batchLevels) > length(b_cols)) {
-                    b_cols <- scales::hue_pal()(length(batchLevels))
-                }
-
-                for (idx in seq_along(batchLevels)) {
-                    b <- batchLevels[idx]
-                    if (! (b %in% batchPlotsGroup$itemKeys)) {
-                        batchPlotsGroup$addItem(key = b)
-                    }
-                    if (b %in% batchPlotsGroup$itemKeys) {
-                        b_col <- b_cols[((idx - 1) %% length(b_cols)) + 1]
-                        b_row <- shelfResults$batchRows[[b]]
-
-                        b_stat_shelf <- if (!is.null(b_row$statShelf)) b_row$statShelf else NA_real_
-                        b_ich_shelf  <- if (!is.null(b_row$ichShelf)) b_row$ichShelf else NA_real_
-                        b_intercept  <- if (!is.null(b_row$intercept)) b_row$intercept else NA_real_
-                        b_slope      <- if (!is.null(b_row$slope)) b_row$slope else NA_real_
-
-                        b_state <- list(
-                            batch = b,
-                            batchColor = b_col,
-                            obs_df = obs_df[obs_df$Batch == b, , drop = FALSE],
-                            pred_df = pred_df[pred_df$Batch == b, , drop = FALSE],
-                            specType = specType,
-                            lsl = lsl_val,
-                            usl = usl_val,
-                            statShelf = b_stat_shelf,
-                            ichShelf = b_ich_shelf,
-                            intercept = b_intercept,
-                            slope = b_slope,
-                            extrapCap = extrapCap,
-                            extrapActive = isTRUE(!is.na(b_stat_shelf) && b_stat_shelf > extrapCap),
-                            modelCode = selectedModelCode,
-                            timeName = timeName,
-                            depName = depName,
-                            confLevel = confLevel,
-                            t_max_plot = t_max_plot,
-                            trans = trans,
-                            proposedShelfLife = propShelfVal
-                        )
-
-                        b_item <- batchPlotsGroup$get(key = b)
-                        b_item$setTitle(jmvcore::format(.("Shelf Life Plot for Batch {batch}"), batch = b))
-                        b_item$setState(b_state)
-                    }
-                }
-            }
-
-            # 4. ratePlotState
-            batch_rate_list <- list()
-            alpha_rate <- 1 - confLevel
-            for (b in batchLevels) {
-                sub_d <- dat[dat$Batch == b, , drop = FALSE]
-                if (length(unique(sub_d$Time)) >= 2) {
-                    fit_b <- stats::lm(Y_trans ~ Time, data = sub_d)
-                    sm_b  <- summary(fit_b)$coefficients
-                    if ("Time" %in% rownames(sm_b)) {
-                        b_slope <- sm_b["Time", "Estimate"]
-                        b_se    <- sm_b["Time", "Std. Error"]
-                        df_b    <- fit_b$df.residual
-                        tcrit_b <- if (df_b > 0) stats::qt(1 - alpha_rate / 2, df = df_b) else stats::qnorm(1 - alpha_rate / 2)
-                        b_low   <- b_slope - tcrit_b * b_se
-                        b_upp   <- b_slope + tcrit_b * b_se
-                    } else {
-                        b_slope <- NA_real_; b_low <- NA_real_; b_upp <- NA_real_
-                    }
-                } else {
-                    b_slope <- NA_real_; b_low <- NA_real_; b_upp <- NA_real_
-                }
-                batch_rate_list[[b]] <- data.frame(
-                    Batch = b,
-                    Slope = b_slope,
-                    Lower = b_low,
-                    Upper = b_upp,
-                    Type = .("Individual Batch"),
-                    stringsAsFactors = FALSE
-                )
-            }
-            df_rates <- do.call(rbind, batch_rate_list)
-
-            if (k >= 2 && "Time" %in% names(stats::coef(fit_cs))) {
-                sm_cs    <- summary(fit_cs)$coefficients
-                cs_slope <- sm_cs["Time", "Estimate"]
-                cs_se    <- sm_cs["Time", "Std. Error"]
-                df_cs_r  <- fit_cs$df.residual
-                tcrit_cs <- if (df_cs_r > 0) stats::qt(1 - alpha_rate / 2, df = df_cs_r) else stats::qnorm(1 - alpha_rate / 2)
-                cs_low   <- cs_slope - tcrit_cs * cs_se
-                cs_upp   <- cs_slope + tcrit_cs * cs_se
-            } else if (k == 1 && "Time" %in% names(stats::coef(fit_cl))) {
-                sm_cl    <- summary(fit_cl)$coefficients
-                cs_slope <- sm_cl["Time", "Estimate"]
-                cs_se    <- sm_cl["Time", "Std. Error"]
-                df_cl_r  <- fit_cl$df.residual
-                tcrit_cs <- if (df_cl_r > 0) stats::qt(1 - alpha_rate / 2, df = df_cl_r) else stats::qnorm(1 - alpha_rate / 2)
-                cs_low   <- cs_slope - tcrit_cs * cs_se
-                cs_upp   <- cs_slope + tcrit_cs * cs_se
-            } else {
-                cs_slope <- NA_real_; cs_low <- NA_real_; cs_upp <- NA_real_
-            }
-
-            ratePlotState <- list(
-                df_rates = df_rates,
-                cs_slope = cs_slope,
-                cs_low = cs_low,
-                cs_upp = cs_upp,
-                p_slopes = p_slopes,
-                f_slopes = f_slopes,
-                alphaPool = alphaPool,
-                confLevel = confLevel,
-                k = k,
-                depName = depName,
-                timeName = timeName,
-                batchName = batchName,
-                batchLevels = batchLevels
-            )
-            self$results$ratePlot$setState(ratePlotState)
-
-            # 5. predPlotState (Prediction intervals and SRL)
-            b_target <- if (!is.na(b_lim) && nzchar(b_lim)) b_lim else batchLevels[1]
-            t_star   <- if (!is.na(ov_ich) && !is.infinite(ov_ich) && ov_ich > 0) ov_ich else t_dur
-
-            res_grid <- private$.calcBound(
-                batch_i = b_target,
-                t_eval = t_grid,
-                modelCode = selectedModelCode,
-                dat = dat,
-                batchLevels = batchLevels,
-                fit_cs = fit_cs,
-                fit_cl = fit_cl,
-                mse_full = mse_full,
-                df_full = df_full,
-                specType = specType,
-                confLevel = confLevel
-            )
-            res_star <- private$.calcBound(
-                batch_i = b_target,
-                t_eval = t_star,
-                modelCode = selectedModelCode,
-                dat = dat,
-                batchLevels = batchLevels,
-                fit_cs = fit_cs,
-                fit_cl = fit_cl,
-                mse_full = mse_full,
-                df_full = df_full,
-                specType = specType,
-                confLevel = confLevel
+            obs_df <- data.frame(
+                Time = dat$Time, Y = dat$Y,
+                Batch = if ("Cohort" %in% names(dat) && all(levels(dat$Cohort) %in% batchLevels)) dat$Cohort else dat$Batch
             )
 
-            pred_lim <- list(fit = res_grid$fit, se.fit = res_grid$se.fit)
-            pred_star <- list(fit = res_star$fit, se.fit = res_star$se.fit)
-            slope_lim <- if (selectedModelCode == 1) {
-                sub_lim <- if ("Cohort" %in% names(dat) && b_target %in% dat$Cohort) {
-                    dat[dat$Cohort == b_target, , drop = FALSE]
-                } else {
-                    dat[dat$Batch == b_target, , drop = FALSE]
-                }
-                if (nrow(sub_lim) >= 2) stats::coef(stats::lm(Y_trans ~ Time, data = sub_lim))["Time"] else NA_real_
-            } else if (selectedModelCode == 2) {
-                stats::coef(fit_cs)["Time"]
-            } else {
-                stats::coef(fit_cl)["Time"]
-            }
-            mse_pi  <- if (selectedModelCode == 1) mse_full else if (selectedModelCode == 2) mse_cs else mse_cl
-            df_pi   <- res_grid$df
-
-            tcrit_pi <- if (is_two_sided) {
-                if (df_pi > 0) stats::qt(1 - (1 - confLevel) / 2, df = df_pi) else 1.96
-            } else {
-                if (df_pi > 0) stats::qt(confLevel, df = df_pi) else 1.645
-            }
-
-            y_fit_pi <- pred_lim$fit
-            se_mean_pi <- pred_lim$se.fit
-            se_pred_pi <- if (!is.na(mse_pi) && mse_pi > 0) sqrt(mse_pi + se_mean_pi^2) else se_mean_pi
-
-            ci_low_pi <- y_fit_pi - tcrit_pi * se_mean_pi
-            ci_upp_pi <- y_fit_pi + tcrit_pi * se_mean_pi
-            pi_low_pi <- y_fit_pi - tcrit_pi * se_pred_pi
-            pi_upp_pi <- y_fit_pi + tcrit_pi * se_pred_pi
-
-            if (trans == "log") {
-                y_fit_pi  <- exp(y_fit_pi)
-                ci_low_pi <- exp(ci_low_pi)
-                ci_upp_pi <- exp(ci_upp_pi)
-                pi_low_pi <- exp(pi_low_pi)
-                pi_upp_pi <- exp(pi_upp_pi)
-            }
-
-            df_env <- data.frame(
-                Time = t_grid,
-                Fit = y_fit_pi,
-                CI_Low = ci_low_pi,
-                CI_Upp = ci_upp_pi,
-                PI_Low = pi_low_pi,
-                PI_Upp = pi_upp_pi
+            private$.populateShelfAndStabStates(
+                obs_df, pred_df, shelfResults, specType, lsl_val, usl_val, confLevel,
+                selectedModelCode, batchLevels, timeName, depName, batchName, t_max_plot
             )
-
-            # SRL calculation on transformed scale
-            se_star_pi <- if (!is.na(mse_pi) && mse_pi > 0) sqrt(mse_pi + pred_star$se.fit^2) else pred_star$se.fit
-            margin_srl <- tcrit_pi * se_star_pi
-            srl_lower <- NULL
-            srl_upper <- NULL
-
-            if (specType %in% c("lower", "both") && !is.null(lsl_val) && is.finite(lsl_trans)) {
-                srl_l_t <- lsl_trans - slope_lim * t_star + margin_srl
-                srl_lower <- if (trans == "log") exp(srl_l_t) else srl_l_t
-            }
-            if (specType %in% c("upper", "both") && !is.null(usl_val) && is.finite(usl_trans)) {
-                srl_u_t <- usl_trans - slope_lim * t_star - margin_srl
-                srl_upper <- if (trans == "log") exp(srl_u_t) else srl_u_t
-            }
-
-            predPlotState <- list(
-                obs_df = obs_df,
-                df_env = df_env,
-                srl_lower = srl_lower,
-                srl_upper = srl_upper,
-                specType = specType,
-                lsl = lsl_val,
-                usl = usl_val,
-                ov_ich = ov_ich,
-                t_star = t_star,
-                b_lim = b_lim,
-                b_target = b_target,
-                selectedModelCode = selectedModelCode,
-                depName = depName,
-                timeName = timeName,
-                batchName = batchName
+            private$.populateBatchPlotStates(
+                obs_df, pred_df, shelfResults, batchLevels, selectedModelCode,
+                specType, lsl_val, usl_val, confLevel, trans, t_max_plot, timeName, depName
             )
-            self$results$predPlot$setState(predPlotState)
-
-            # 6. diagPlotState
-            diag_fitted <- stats::fitted(chosenFit)
-            diag_resid  <- stats::residuals(chosenFit)
-            diag_rstandard <- tryCatch(stats::rstandard(chosenFit), error = function(e) diag_resid / stats::sd(diag_resid))
-            df_diag <- data.frame(
-                Fitted = diag_fitted,
-                Residuals = diag_resid,
-                StdResiduals = diag_rstandard,
-                SqrtAbsStdRes = sqrt(abs(diag_rstandard)),
-                Time = dat$Time,
-                Batch = dat$Batch
+            private$.populateRatePlotState(
+                dat, batchLevels, fit_cs, fit_cl, p_slopes, f_slopes, alphaPool, confLevel,
+                depName, timeName, batchName
             )
-
-            diagPlotState <- list(
-                df_diag = df_diag,
-                timeName = timeName,
-                depName = depName,
-                batchName = batchName
+            private$.populatePredPlotState(
+                dat, obs_df, batchLevels, selectedModelCode, fit_cs, fit_cl,
+                mse_full, df_full, mse_cs, mse_cl, shelfResults,
+                specType, lsl_val, usl_val, lsl_trans, usl_trans, confLevel, trans,
+                t_grid, depName, timeName, batchName
             )
-            self$results$diagPlot$setState(diagPlotState)
+            private$.populateDiagPlotState(chosenFit, dat, timeName, depName, batchName)
         },
         .populateCoefTable = function(fit) {
             table <- self$results$coefTable
@@ -2496,8 +2381,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
 
             findCrossing <- function(cohort_i, modelCode) {
-                cross_lower <- Inf
-                cross_upper <- Inf
+                cross_lower <- NA_real_
+                cross_upper <- NA_real_
 
                 if (specType %in% c("lower", "both")) {
                     b_0   <- calcBound(cohort_i, 0, modelCode, "lower")
@@ -2507,13 +2392,10 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     } else if (b_0 < lsl_trans) {
                         cross_lower <- 0.0 # Out of specification at time zero
                     } else if (b_far <= lsl_trans) {
-                        tryCatch({
+                        cross_lower <- tryCatch({
                             f_root_lower <- function(t) calcBound(cohort_i, t, modelCode, "lower") - lsl_trans
-                            r_res <- stats::uniroot(f_root_lower, interval = c(0, 240), tol = 1e-4)
-                            cross_lower <- r_res$root
-                        }, error = function(e) {
-                            cross_lower <- NA_real_
-                        })
+                            stats::uniroot(f_root_lower, interval = c(0, 240), tol = 1e-4)$root
+                        }, error = function(e) NA_real_)
                     } else {
                         cross_lower <- Inf # No crossing within 240 months
                     }
@@ -2527,13 +2409,10 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     } else if (b_0 > usl_trans) {
                         cross_upper <- 0.0
                     } else if (b_far >= usl_trans) {
-                        tryCatch({
+                        cross_upper <- tryCatch({
                             f_root_upper <- function(t) calcBound(cohort_i, t, modelCode, "upper") - usl_trans
-                            r_res <- stats::uniroot(f_root_upper, interval = c(0, 240), tol = 1e-4)
-                            cross_upper <- r_res$root
-                        }, error = function(e) {
-                            cross_upper <- NA_real_
-                        })
+                            stats::uniroot(f_root_upper, interval = c(0, 240), tol = 1e-4)$root
+                        }, error = function(e) NA_real_)
                     } else {
                         cross_upper <- Inf
                     }
@@ -2665,7 +2544,6 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 capFormula = dt$capFormula,
                 branchTitle = dt$branchTitle,
                 guidelineRef = dt$guidelineRef,
-                extrapReason = dt$extrapReason,
                 extrapActive = isTRUE(!is.na(overallStatShelf) && overallStatShelf > extrapCap),
                 naBatches = na_cohorts,
                 decisionTree = dt
@@ -2699,22 +2577,13 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     nBatches = cr$nBatches,
                     model = cr$model,
                     limitingBatch = if (is.null(cr$limitingBatch) || is.na(cr$limitingBatch)) .("Pooled / Common") else cr$limitingBatch,
-                    statShelf = cr$statShelf,
-                    ichShelf = cr$ichShelf,
+                    statShelf = if (is.na(cr$statShelf) || is.infinite(cr$statShelf)) NA_real_ else cr$statShelf,
+                    ichShelf = if (is.na(cr$ichShelf) || is.infinite(cr$ichShelf)) NA_real_ else cr$ichShelf,
                     proposedStatus = propStatus,
                     limiting = limText
                 ))
                 if (isTRUE(is.infinite(cr$statShelf))) {
                     table$addSymbol(rowKey = paste0("cmb_", idx), col = "statShelf", symbol = "> 240")
-                }
-                if (isLim) {
-                    tryCatch({
-                        cf_bold <- get0("CellFormat", envir = asNamespace("jmvcore"))$BOLD
-                        if (!is.null(cf_bold)) {
-                            table$addFormat(rowKey = paste0("cmb_", idx), col = "combo", format = cf_bold)
-                            table$addFormat(rowKey = paste0("cmb_", idx), col = "ichShelf", format = cf_bold)
-                        }
-                    }, error = function(e) NULL)
                 }
             }
 
@@ -2733,7 +2602,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             ov_stat_val <- if (length(stat_shelves_vec) > 0 && !any(is.na(stat_shelves_vec))) min(stat_shelves_vec) else NA_real_
 
             table$addRow(rowKey = "overall_combo", values = list(
-                combo = paste0("<b>", .("OVERALL PRODUCT"), "</b>"),
+                combo = paste0("<b>", .("Overall Product"), "</b>"),
                 nBatches = sum(sapply(comboResults, function(x) x$nBatches)),
                 model = comboResults[[1]]$model,
                 limitingBatch = if (is.null(limitingBatch) || is.na(limitingBatch)) "" else limitingBatch,
@@ -2774,11 +2643,6 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             # F statistic for R2
             f_stat <- sm$fstatistic
-            r2_df <- if (!is.null(f_stat) && length(f_stat) >= 1 && !is.na(f_stat[1]) && !is.nan(f_stat[1])) {
-                paste0("F = ", private$.formatNum(f_stat[1], 2))
-            } else {
-                ""
-            }
             r2_p <- if (!is.null(f_stat) && length(f_stat) == 3 && !is.na(f_stat[1]) && !is.nan(f_stat[1]) && f_stat[1] >= 0 && f_stat[2] > 0 && f_stat[3] > 0) {
                 p_calc <- stats::pf(f_stat[1], f_stat[2], f_stat[3], lower.tail = FALSE)
                 if (is.nan(p_calc)) NA_real_ else p_calc
@@ -2825,7 +2689,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             table$addRow(rowKey = "r2", values = list(
                 metric = .("Coefficient of Determination (R²)"),
                 value = r2,
-                df = if (!is.null(f_stat) && length(f_stat) == 3) paste0(f_stat[2], ", ", f_stat[3]) else "",
+                df = if (!is.null(f_stat) && length(f_stat) == 3 && !is.na(f_stat[2])) as.integer(f_stat[2]) else NA_integer_,
+                df2 = if (!is.null(f_stat) && length(f_stat) == 3 && !is.na(f_stat[3])) as.integer(f_stat[3]) else NA_integer_,
                 p = r2_p,
                 note = .("Model explained variance")
             ))
@@ -2833,7 +2698,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             table$addRow(rowKey = "adj_r2", values = list(
                 metric = .("Adjusted R²"),
                 value = adj_r2,
-                df = "",
+                df = NA_integer_,
+                df2 = NA_integer_,
                 p = NA_real_,
                 note = .("Penalized for parameter count")
             ))
@@ -2841,7 +2707,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             table$addRow(rowKey = "sigma", values = list(
                 metric = .("Residual Standard Error (s)"),
                 value = sigma_val,
-                df = as.character(df_res),
+                df = if (!is.null(df_res) && length(df_res) == 1 && !is.na(df_res)) as.integer(df_res) else NA_integer_,
+                df2 = NA_integer_,
                 p = NA_real_,
                 note = .("Residual variability estimate")
             ))
@@ -2849,7 +2716,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             table$addRow(rowKey = "sw", values = list(
                 metric = .("Normality of Residuals (Shapiro-Wilk)"),
                 value = sw_val,
-                df = as.character(length(res)),
+                df = as.integer(length(res)),
+                df2 = NA_integer_,
                 p = sw_p,
                 note = if (!is.na(sw_p) && sw_p >= 0.05) {
                     .("Normality assumption met (p >= 0.05)")
@@ -2865,7 +2733,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             table$addRow(rowKey = "cor", values = list(
                 metric = .("Homoscedasticity (|e| vs Time correlation)"),
                 value = cor_val,
-                df = if (length(res) > 2) as.character(length(res) - 2) else "",
+                df = if (length(res) > 2) as.integer(length(res) - 2L) else NA_integer_,
+                df2 = NA_integer_,
                 p = cor_p,
                 note = if (!is.na(cor_p) && cor_p >= 0.05) {
                     .("Constant variance met (p >= 0.05)")
@@ -2879,7 +2748,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             table$addRow(rowKey = "dw", values = list(
                 metric = .("Autocorrelation (Durbin-Watson d)"),
                 value = dw_stat,
-                df = "",
+                df = NA_integer_,
+                df2 = NA_integer_,
                 p = NA_real_,
                 note = if (!is.na(dw_stat) && dw_stat >= 1.5 && dw_stat <= 2.5) {
                     .("No significant autocorrelation")
@@ -2898,8 +2768,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     content = paste0(
                         "<b>", .("Model diagnostic warning"), ":</b> ",
                         jmvcore::format(
-                            .("Residual normality assumption is violated (Shapiro-Wilk p = {p} < 0.01). Confidence intervals and shelf-life estimates based on standard normal error assumptions may be inaccurate. Consider response transformation or examining for outliers."),
-                            p = private$.formatNum(sw_p, 4)
+                            .("Residual normality assumption is violated (Shapiro-Wilk p {p} < 0.01). Confidence intervals and shelf-life estimates based on standard normal error assumptions may be inaccurate. Consider response transformation or examining for outliers."),
+                            p = private$.formatPText(sw_p)
                         )
                     )
                 )
@@ -2912,8 +2782,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     content = paste0(
                         "<b>", .("Model diagnostic warning"), ":</b> ",
                         jmvcore::format(
-                            .("Residual heteroscedasticity detected (variance significantly changes with time, Spearman |e| vs Time p = {p} < 0.01). Standard ANCOVA assumes constant residual variance across time."),
-                            p = private$.formatNum(cor_p, 4)
+                            .("Residual heteroscedasticity detected (variance significantly changes with time, Spearman |e| vs Time p {p} < 0.01). Standard ANCOVA assumes constant residual variance across time."),
+                            p = private$.formatPText(cor_p)
                         )
                     )
                 )
@@ -2934,9 +2804,45 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
         },
 
+        .themeColors = function(theme = NULL) {
+            fg <- if (!is.null(theme) && !is.null(theme$color) && length(theme$color) >= 1L) theme$color[1] else "#333333"
+            bg <- if (!is.null(theme) && !is.null(theme$fill) && length(theme$fill) >= 1L) theme$fill[1] else "#FFFFFF"
+            pal <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
+            list(fg = fg, bg = bg, pal = pal)
+        },
+
+        .getPaletteColors = function(n, theme = NULL, skip_neutral = FALSE) {
+            pal <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
+            n <- max(1L, as.integer(n))
+            if (isTRUE(skip_neutral) && pal == "jmv" && n >= 2L && n <= 4L) {
+                cols <- jmvcore::colorPalette(n = 5L, pal = pal, type = "fill")
+                return(cols[c(1L, 3L, 4L, 5L)][seq_len(n)])
+            }
+            jmvcore::colorPalette(n = n, pal = pal, type = "fill")
+        },
+
+        .applyStabTheme = function(p, ggtheme = NULL, has_manual_scales = FALSE, base_size = 11, extra = NULL) {
+            if (!is.null(ggtheme)) {
+                gg_base <- if (has_manual_scales && is.list(ggtheme) && !inherits(ggtheme, "theme")) ggtheme[[1]] else ggtheme
+                p <- p + gg_base
+            } else {
+                p <- p + ggplot2::theme_bw(base_size = base_size)
+            }
+            if (!is.null(extra)) {
+                p <- p + extra
+            }
+            p
+        },
+
         .stabPlot = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state)) return(FALSE)
+
+            tc <- private$.themeColors(theme)
+            pal_cols <- private$.getPaletteColors(4L, theme, skip_neutral = TRUE)
+            ref_line_col <- ggplot2::alpha(tc$fg, 0.55)
+            extrap_col <- pal_cols[3]
+            target_col <- pal_cols[2]
 
             pred_df <- state$pred_df
             obs_df  <- state$obs_df
@@ -2944,13 +2850,10 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             lsl <- state$lsl
             usl <- state$usl
             ov_ich <- state$ov_ich
-            ov_stat <- state$ov_stat
             modelCode <- state$modelCode
             timeName <- state$timeName
             depName <- state$depName
             batchName <- state$batchName
-            confLevel <- if (!is.null(state$confLevel)) state$confLevel else 0.95
-            pct_conf <- round(confLevel * 100)
 
             p <- ggplot2::ggplot(obs_df, ggplot2::aes(x = Time, y = Y, color = Batch)) +
                 ggplot2::geom_point(size = 2.5, alpha = 0.85) +
@@ -2997,18 +2900,18 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             x_max_plot <- max(pred_df$Time, na.rm = TRUE)
             if (specType %in% c("lower", "both") && !is.null(lsl)) {
                 p <- p +
-                    ggplot2::geom_hline(yintercept = lsl, linetype = "dashed", color = "#7F8C8D", linewidth = 0.8) +
+                    ggplot2::geom_hline(yintercept = lsl, linetype = "dashed", color = ref_line_col, linewidth = 0.8) +
                     ggplot2::annotate(
                         "text", x = x_max_plot, y = lsl, label = paste0(" LS = ", lsl),
-                        hjust = 0, vjust = -0.4, size = 3.5, color = "#2C3E50", fontface = "bold"
+                        hjust = 0, vjust = -0.4, size = 3.5, color = tc$fg, fontface = "bold"
                     )
             }
             if (specType %in% c("upper", "both") && !is.null(usl)) {
                 p <- p +
-                    ggplot2::geom_hline(yintercept = usl, linetype = "dashed", color = "#7F8C8D", linewidth = 0.8) +
+                    ggplot2::geom_hline(yintercept = usl, linetype = "dashed", color = ref_line_col, linewidth = 0.8) +
                     ggplot2::annotate(
                         "text", x = x_max_plot, y = usl, label = paste0(" US = ", usl),
-                        hjust = 0, vjust = 1.3, size = 3.5, color = "#2C3E50", fontface = "bold"
+                        hjust = 0, vjust = 1.3, size = 3.5, color = tc$fg, fontface = "bold"
                     )
             }
 
@@ -3017,35 +2920,33 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             is_extrap_active <- isTRUE(state$extrapActive) && !is.na(state$extrapCap) && !is.infinite(state$extrapCap)
 
             if (has_shelf && is_extrap_active) {
-                # When extrapolation cap governs, draw a single distinctive purple line
-                # with non-overlapping labels: Extrapolation Limit on the left, Shelf Life on the right
                 p <- p + ggplot2::geom_vline(
-                    xintercept = ov_ich, linetype = "dotdash", color = "#7D3C98", linewidth = 0.85
+                    xintercept = ov_ich, linetype = "dotdash", color = extrap_col, linewidth = 0.85
                 ) + ggplot2::annotate(
                     "label", x = ov_ich, y = Inf,
                     label = jmvcore::format(.("Extrapolation Limit: {cap} mo"), cap = private$.formatNum(state$extrapCap, 1)),
-                    vjust = 1.3, hjust = 1.06, fill = "white", color = "#7D3C98", size = 3.2,
+                    vjust = 1.3, hjust = 1.06, fill = tc$bg, color = extrap_col, size = 3.2,
                     label.padding = ggplot2::unit(0.18, "lines"), label.r = ggplot2::unit(0.15, "lines")
                 ) + ggplot2::annotate(
                     "text", x = ov_ich, y = Inf,
-                    label = jmvcore::format(.("Shelf Life = {val}"), val = private$.formatNum(ov_ich, 4)),
-                    vjust = 1.4, hjust = -0.06, size = 3.5, color = "#2C3E50", fontface = "bold"
+                    label = jmvcore::format(.("Shelf Life = {val}"), val = private$.formatNum(ov_ich, 1)),
+                    vjust = 1.4, hjust = -0.06, size = 3.5, color = tc$fg, fontface = "bold"
                 )
             } else if (has_shelf) {
                 p <- p + ggplot2::geom_vline(
-                    xintercept = ov_ich, linetype = "dashed", color = "#7F8C8D", linewidth = 0.8
+                    xintercept = ov_ich, linetype = "dashed", color = ref_line_col, linewidth = 0.8
                 ) + ggplot2::annotate(
                     "text", x = ov_ich, y = Inf,
-                    label = jmvcore::format(.("Shelf Life = {val}"), val = private$.formatNum(ov_ich, 4)),
-                    vjust = 1.4, hjust = 0.5, size = 3.5, color = "#2C3E50"
+                    label = jmvcore::format(.("Shelf Life = {val}"), val = private$.formatNum(ov_ich, 1)),
+                    vjust = 1.4, hjust = 0.5, size = 3.5, color = tc$fg
                 )
             } else if (is_extrap_active) {
                 p <- p + ggplot2::geom_vline(
-                    xintercept = state$extrapCap, linetype = "dotdash", color = "#7D3C98", linewidth = 0.85
+                    xintercept = state$extrapCap, linetype = "dotdash", color = extrap_col, linewidth = 0.85
                 ) + ggplot2::annotate(
                     "label", x = state$extrapCap, y = Inf,
                     label = jmvcore::format(.("Extrapolation Limit: {cap} mo"), cap = private$.formatNum(state$extrapCap, 1)),
-                    vjust = 1.3, hjust = 1.05, fill = "white", color = "#7D3C98", size = 3.2,
+                    vjust = 1.3, hjust = 1.05, fill = tc$bg, color = extrap_col, size = 3.2,
                     label.padding = ggplot2::unit(0.18, "lines"), label.r = ggplot2::unit(0.15, "lines")
                 )
             }
@@ -3054,28 +2955,41 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             propVal <- state$proposedShelfLife
             if (!is.null(propVal) && !is.na(propVal) && propVal > 0) {
                 p <- p + ggplot2::geom_vline(
-                    xintercept = propVal, linetype = "dotted", color = "#1B4F72", linewidth = 0.95
+                    xintercept = propVal, linetype = "dotted", color = target_col, linewidth = 0.95
                 ) + ggplot2::annotate(
                     "label", x = propVal, y = Inf,
                     label = jmvcore::format(.("Target: {val} mo"), val = private$.formatNum(propVal, 1)),
-                    vjust = 2.7, hjust = -0.06, fill = "#EBF5FB", color = "#1B4F72", size = 3.2,
+                    vjust = 2.7, hjust = -0.06, fill = tc$bg, color = target_col, size = 3.2,
                     label.padding = ggplot2::unit(0.18, "lines")
                 )
             }
 
             # Spec description caption
             spec_desc_items <- c()
-            if (specType %in% c("lower", "both")) spec_desc_items <- c(spec_desc_items, paste0("LS = ", .("Lower Specification")))
-            if (specType %in% c("upper", "both")) spec_desc_items <- c(spec_desc_items, paste0("US = ", .("Upper Specification")))
+            if (specType %in% c("lower", "both")) spec_desc_items <- c(spec_desc_items, .("LS = Lower Specification"))
+            if (specType %in% c("upper", "both")) spec_desc_items <- c(spec_desc_items, .("US = Upper Specification"))
             spec_caption <- paste(spec_desc_items, collapse = ", ")
 
+            adopted_desc <- if (modelCode == 1) {
+                .("Separate slopes & intercepts")
+            } else if (modelCode == 2) {
+                .("Common slope & separate intercepts")
+            } else {
+                .("Common slope & intercept (Pooled)")
+            }
+            sub_text <- if (!is.na(ov_ich)) {
+                jmvcore::format(
+                    .("Adopted: {model}  |  Permitted Shelf Life: {val} months"),
+                    model = adopted_desc,
+                    val = private$.formatNum(ov_ich, 1)
+                )
+            } else {
+                jmvcore::format(.("Adopted: {model}"), model = adopted_desc)
+            }
+
             p <- p + ggplot2::labs(
-                title = paste0(.("Stability Profile & Shelf Life Estimation"), " (ICH Q1E)"),
-                subtitle = paste0(
-                    .("Adopted:"), " ",
-                    if (modelCode == 1) .("Separate slopes & intercepts") else if (modelCode == 2) .("Common slope & separate intercepts") else .("Common slope & intercept (Pooled)"),
-                    if (!is.na(ov_ich)) paste0("  |  ", .("Permitted Shelf Life:"), " ", private$.formatNum(ov_ich, 1), " ", .("months")) else ""
-                ),
+                title = .("Stability Profile & Shelf Life Estimation (ICH Q1E)"),
+                subtitle = sub_text,
                 x = timeName,
                 y = depName,
                 color = batchName,
@@ -3084,14 +2998,17 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             ) +
             ggplot2::coord_cartesian(clip = "off", xlim = c(0, x_max_plot * 1.08))
 
-            if (!is.null(ggtheme)) p <- p + ggtheme else p <- p + ggplot2::theme_bw(base_size = 11)
-            p <- p + ggplot2::theme(
-                legend.position = "right",
-                plot.title = ggplot2::element_text(face = "bold", color = "#1B365D", size = 13, hjust = 0.5),
-                plot.subtitle = ggplot2::element_text(color = "#2C3E50", size = 10, hjust = 0.5, margin = ggplot2::margin(b = 10)),
-                plot.caption = ggplot2::element_text(hjust = 0, size = 9.5, color = "#34495E", face = "italic", margin = ggplot2::margin(t = 8)),
-                panel.grid.minor = ggplot2::element_blank(),
-                panel.grid.major = ggplot2::element_line(color = "#E5E7E9", linetype = "solid")
+            p <- private$.applyStabTheme(
+                p, ggtheme,
+                has_manual_scales = FALSE,
+                base_size = 11,
+                extra = ggplot2::theme(
+                    legend.position = "right",
+                    plot.title = ggplot2::element_text(face = "bold", size = 13, hjust = 0.5),
+                    plot.subtitle = ggplot2::element_text(size = 10, hjust = 0.5, margin = ggplot2::margin(b = 10)),
+                    plot.caption = ggplot2::element_text(hjust = 0, size = 9.5, face = "italic", margin = ggplot2::margin(t = 8)),
+                    panel.grid.minor = ggplot2::element_blank()
+                )
             )
 
             print(p)
@@ -3102,9 +3019,16 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             state <- image$state
             if (is.null(state)) return(FALSE)
 
+            tc <- private$.themeColors(theme)
+            pal_cols <- private$.getPaletteColors(4L, theme, skip_neutral = TRUE)
+            muted_col <- ggplot2::alpha(tc$fg, 0.65)
+            lim_col <- pal_cols[2]
+            other_col <- pal_cols[1]
+            cap_col <- pal_cols[3]
+            perm_col <- pal_cols[4]
+
             batch_df    <- state$shelf_batch_df
             ov_ich      <- state$ov_ich
-            ov_stat     <- state$ov_stat
             t_dur       <- state$t_dur
             extrapCap   <- state$extrapCap
             extrapActive <- isTRUE(state$extrapActive)
@@ -3140,14 +3064,14 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 plot_valid$PlotShelf <- ifelse(has_inf, max_x * 0.92, plot_valid$StatShelf)
                 plot_valid$LabelText <- ifelse(
                     has_inf,
-                    paste0("> 240 ", .("months")),
-                    paste0(private$.formatNum(plot_valid$StatShelf, 1), " ", .("months"))
+                    jmvcore::format(.("> {val} months"), val = private$.formatNum(240, 0)),
+                    jmvcore::format(.("{val} months"), val = private$.formatNum(plot_valid$StatShelf, 1))
                 )
 
                 p <- p + ggplot2::geom_segment(
                     data = plot_valid,
                     ggplot2::aes(x = 0, xend = PlotShelf, y = Batch, yend = Batch),
-                    linewidth = 1.2, color = "#2C3E50"
+                    linewidth = 1.2, color = tc$fg
                 ) +
                 ggplot2::geom_point(
                     data = plot_valid,
@@ -3157,7 +3081,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 ggplot2::geom_text(
                     data = plot_valid,
                     ggplot2::aes(x = PlotShelf, label = LabelText),
-                    hjust = -0.2, size = 3.5, fontface = "bold", color = "#2C3E50"
+                    hjust = -0.2, size = 3.5, fontface = "bold", color = tc$fg
                 )
             }
 
@@ -3165,51 +3089,51 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 p <- p + ggplot2::geom_point(
                     data = na_df,
                     ggplot2::aes(x = 0),
-                    color = "#95A5A6", size = 4.0, shape = 4, stroke = 1.5
+                    color = muted_col, size = 4.0, shape = 4, stroke = 1.5
                 ) +
                 ggplot2::geom_text(
                     data = na_df,
-                    ggplot2::aes(x = 0, label = paste0("  [", .("Undetermined"), "]")),
-                    hjust = 0, size = 3.3, fontface = "italic", color = "#7F8C8D"
+                    ggplot2::aes(x = 0, label = paste0("  ", .("[Undetermined]"))),
+                    hjust = 0, size = 3.3, fontface = "italic", color = muted_col
                 )
             }
 
             # Reference line 1: Observed duration
-            p <- p + ggplot2::geom_vline(xintercept = t_dur, linetype = "dotted", color = "#7F8C8D", linewidth = 0.9) +
+            p <- p + ggplot2::geom_vline(xintercept = t_dur, linetype = "dotted", color = muted_col, linewidth = 0.9) +
                 ggplot2::annotate(
                     "text", x = t_dur, y = Inf,
                     label = jmvcore::format(.("Observed: {val} months"), val = private$.formatNum(t_dur, 1)),
-                    vjust = 1.5, hjust = 1.05, color = "#7F8C8D", size = 3.2
+                    vjust = 1.5, hjust = 1.05, color = muted_col, size = 3.2
                 )
 
             # Proposed shelf life marker
             propVal <- state$proposedShelfLife
             if (!is.null(propVal) && !is.na(propVal) && propVal > 0) {
-                p <- p + ggplot2::geom_vline(xintercept = propVal, linetype = "dotted", color = "#1B4F72", linewidth = 0.95) +
+                p <- p + ggplot2::geom_vline(xintercept = propVal, linetype = "dotted", color = lim_col, linewidth = 0.95) +
                     ggplot2::annotate(
                         "text", x = propVal, y = Inf,
                         label = jmvcore::format(.("Target: {val} mo"), val = private$.formatNum(propVal, 1)),
-                        vjust = 3.2, hjust = -0.05, color = "#1B4F72", size = 3.2, fontface = "bold"
+                        vjust = 3.2, hjust = -0.05, color = lim_col, size = 3.2, fontface = "bold"
                     )
             }
 
             # Reference line 2: Extrapolation Cap (when extrapCap > t_dur and finite)
             if (!is.na(extrapCap) && !is.infinite(extrapCap) && extrapCap > t_dur) {
-                p <- p + ggplot2::geom_vline(xintercept = extrapCap, linetype = "dashed", color = "#2980B9", linewidth = 0.9) +
+                p <- p + ggplot2::geom_vline(xintercept = extrapCap, linetype = "dashed", color = cap_col, linewidth = 0.9) +
                     ggplot2::annotate(
                         "text", x = extrapCap, y = Inf,
                         label = jmvcore::format(.("Extrapolation Cap: {cap} months"), cap = private$.formatNum(extrapCap, 1)),
-                        vjust = 1.5, hjust = -0.05, color = "#2980B9", size = 3.2
+                        vjust = 1.5, hjust = -0.05, color = cap_col, size = 3.2
                     )
             }
 
             # Reference line 3: Permitted Shelf Life
             if (!is.na(ov_ich) && !is.infinite(ov_ich) && ov_ich > 0) {
-                p <- p + ggplot2::geom_vline(xintercept = ov_ich, linetype = "solid", color = "#27AE60", linewidth = 1.1) +
+                p <- p + ggplot2::geom_vline(xintercept = ov_ich, linetype = "solid", color = perm_col, linewidth = 1.1) +
                     ggplot2::annotate(
                         "text", x = ov_ich, y = -Inf,
                         label = jmvcore::format(.("Permitted Shelf Life: {val} months"), val = private$.formatNum(ov_ich, 1)),
-                        vjust = -0.8, hjust = -0.05, color = "#27AE60", fontface = "bold", size = 3.5
+                        vjust = -0.8, hjust = -0.05, color = perm_col, fontface = "bold", size = 3.5
                     )
             }
 
@@ -3222,35 +3146,47 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             } else ""
 
             sub_text <- if (!is.na(ov_ich)) {
-                paste0(
-                    .("Permitted Shelf Life:"), " ", private$.formatNum(ov_ich, 1), " ", .("months"),
-                    if (length(batchLevels) > 1 && nzchar(lim_info)) paste0("  |  ", lim_info) else ""
-                )
+                if (length(batchLevels) > 1 && nzchar(lim_info)) {
+                    jmvcore::format(
+                        .("Permitted Shelf Life: {val} months  |  {lim}"),
+                        val = private$.formatNum(ov_ich, 1),
+                        lim = lim_info
+                    )
+                } else {
+                    jmvcore::format(
+                        .("Permitted Shelf Life: {val} months"),
+                        val = private$.formatNum(ov_ich, 1)
+                    )
+                }
             } else ""
 
             p <- p + ggplot2::labs(
-                title = paste0(.("Shelf Life Comparison & Extrapolation Horizon"), " (ICH Q1E)"),
+                title = .("Shelf Life Comparison & Extrapolation Horizon (ICH Q1E)"),
                 subtitle = sub_text,
                 x = .("Shelf Life (months)"),
                 y = batchName,
                 color = ""
-            )
-
-            if (!is.null(ggtheme)) p <- p + ggtheme else p <- p + ggplot2::theme_bw(base_size = 12)
-            p <- p + ggplot2::scale_color_manual(
+            ) +
+            ggplot2::scale_color_manual(
                 name = "",
-                values = stats::setNames(c("#C0392B", "#1B365D"), c(lim_label, other_label)),
+                values = stats::setNames(c(lim_col, other_col), c(lim_label, other_label)),
                 drop = FALSE
             )
-            p <- p + ggplot2::theme(
-                plot.title = ggplot2::element_text(face = "bold", color = "#1B365D", size = 13),
-                plot.subtitle = ggplot2::element_text(color = "#2C3E50", size = 10.5, margin = ggplot2::margin(b = 10)),
-                legend.position = "bottom",
-                legend.direction = "horizontal",
-                legend.box = "horizontal",
-                legend.justification = "center",
-                panel.grid.minor = ggplot2::element_blank(),
-                plot.margin = ggplot2::margin(t = 8, r = 25, b = 8, l = 8)
+
+            p <- private$.applyStabTheme(
+                p, ggtheme,
+                has_manual_scales = TRUE,
+                base_size = 12,
+                extra = ggplot2::theme(
+                    plot.title = ggplot2::element_text(face = "bold", size = 13),
+                    plot.subtitle = ggplot2::element_text(size = 10.5, margin = ggplot2::margin(b = 10)),
+                    legend.position = "bottom",
+                    legend.direction = "horizontal",
+                    legend.box = "horizontal",
+                    legend.justification = "center",
+                    panel.grid.minor = ggplot2::element_blank(),
+                    plot.margin = ggplot2::margin(t = 8, r = 25, b = 8, l = 8)
+                )
             )
 
             print(p)
@@ -3260,6 +3196,10 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         .facetPlot = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state)) return(FALSE)
+
+            tc <- private$.themeColors(theme)
+            fit_col <- private$.getPaletteColors(1L, theme)[1]
+            ref_line_col <- ggplot2::alpha(tc$fg, 0.55)
 
             obs_df   <- state$obs_df
             pred_df  <- state$pred_df
@@ -3272,52 +3212,52 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             confLevel <- if (!is.null(state$confLevel)) state$confLevel else 0.95
 
             p <- ggplot2::ggplot(obs_df, ggplot2::aes(x = Time, y = Y)) +
-                ggplot2::geom_point(color = "#2C3E50", size = 2.2, alpha = 0.8) +
-                ggplot2::geom_line(data = pred_df, ggplot2::aes(x = Time, y = Fit), color = "#2980B9", linewidth = 0.95)
+                ggplot2::geom_point(color = tc$fg, size = 2.2, alpha = 0.8) +
+                ggplot2::geom_line(data = pred_df, ggplot2::aes(x = Time, y = Fit), color = fit_col, linewidth = 0.95)
 
             # Subtle ribbon + clear dashed lines for confidence bounds
             if (specType == "lower") {
                 p <- p +
                     ggplot2::geom_ribbon(
                         data = pred_df, ggplot2::aes(x = Time, ymin = Lower, ymax = Fit),
-                        fill = "#2980B9", alpha = 0.10, inherit.aes = FALSE
+                        fill = fit_col, alpha = 0.12, inherit.aes = FALSE
                     ) +
                     ggplot2::geom_line(
                         data = pred_df, ggplot2::aes(x = Time, y = Lower),
-                        color = "#2980B9", linetype = "dashed", linewidth = 0.75, inherit.aes = FALSE
+                        color = fit_col, linetype = "dashed", linewidth = 0.75, inherit.aes = FALSE
                     )
             } else if (specType == "upper") {
                 p <- p +
                     ggplot2::geom_ribbon(
                         data = pred_df, ggplot2::aes(x = Time, ymin = Fit, ymax = Upper),
-                        fill = "#2980B9", alpha = 0.10, inherit.aes = FALSE
+                        fill = fit_col, alpha = 0.12, inherit.aes = FALSE
                     ) +
                     ggplot2::geom_line(
                         data = pred_df, ggplot2::aes(x = Time, y = Upper),
-                        color = "#2980B9", linetype = "dashed", linewidth = 0.75, inherit.aes = FALSE
+                        color = fit_col, linetype = "dashed", linewidth = 0.75, inherit.aes = FALSE
                     )
             } else {
                 p <- p +
                     ggplot2::geom_ribbon(
                         data = pred_df, ggplot2::aes(x = Time, ymin = Lower, ymax = Upper),
-                        fill = "#2980B9", alpha = 0.10, inherit.aes = FALSE
+                        fill = fit_col, alpha = 0.12, inherit.aes = FALSE
                     ) +
                     ggplot2::geom_line(
                         data = pred_df, ggplot2::aes(x = Time, y = Lower),
-                        color = "#2980B9", linetype = "dashed", linewidth = 0.75, inherit.aes = FALSE
+                        color = fit_col, linetype = "dashed", linewidth = 0.75, inherit.aes = FALSE
                     ) +
                     ggplot2::geom_line(
                         data = pred_df, ggplot2::aes(x = Time, y = Upper),
-                        color = "#2980B9", linetype = "dashed", linewidth = 0.75, inherit.aes = FALSE
+                        color = fit_col, linetype = "dashed", linewidth = 0.75, inherit.aes = FALSE
                     )
             }
 
             # Specification lines
             if (specType %in% c("lower", "both") && !is.null(lsl)) {
-                p <- p + ggplot2::geom_hline(yintercept = lsl, linetype = "dashed", color = "#7F8C8D", linewidth = 0.75)
+                p <- p + ggplot2::geom_hline(yintercept = lsl, linetype = "dashed", color = ref_line_col, linewidth = 0.75)
             }
             if (specType %in% c("upper", "both") && !is.null(usl)) {
-                p <- p + ggplot2::geom_hline(yintercept = usl, linetype = "dashed", color = "#7F8C8D", linewidth = 0.75)
+                p <- p + ggplot2::geom_hline(yintercept = usl, linetype = "dashed", color = ref_line_col, linewidth = 0.75)
             }
 
             # Individual batch shelf life vertical lines in each facet
@@ -3327,32 +3267,34 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     p <- p +
                         ggplot2::geom_vline(
                             data = valid_sl, ggplot2::aes(xintercept = StatShelf),
-                            linetype = "dashed", color = "#7F8C8D", linewidth = 0.75, inherit.aes = FALSE
+                            linetype = "dashed", color = ref_line_col, linewidth = 0.75, inherit.aes = FALSE
                         ) +
                         ggplot2::geom_text(
                             data = valid_sl,
                             ggplot2::aes(x = StatShelf, y = Inf, label = paste0("SL = ", private$.formatNum(StatShelf, 1))),
-                            vjust = 1.4, hjust = 0.5, size = 3.2, color = "#2C3E50", inherit.aes = FALSE
+                            vjust = 1.4, hjust = 0.5, size = 3.2, color = tc$fg, inherit.aes = FALSE
                         )
                 }
             }
 
             p <- p + ggplot2::facet_wrap(~ Batch, scales = "fixed") +
                 ggplot2::labs(
-                    title = paste0(.("Individual Batch Stability Trajectories"), " (ICH Q1E)"),
+                    title = .("Individual Batch Stability Trajectories (ICH Q1E)"),
                     subtitle = jmvcore::format(.("Observed data, regression fits, and {pct}% confidence bands per batch"), pct = round(confLevel * 100)),
                     x = timeName,
                     y = depName
                 )
 
-            if (!is.null(ggtheme)) p <- p + ggtheme else p <- p + ggplot2::theme_bw(base_size = 11)
-            p <- p + ggplot2::theme(
-                plot.title = ggplot2::element_text(face = "bold", color = "#1B365D", size = 12.5),
-                plot.subtitle = ggplot2::element_text(color = "#2C3E50", size = 10, margin = ggplot2::margin(b = 8)),
-                strip.background = ggplot2::element_rect(fill = "#EAECEE", color = "#BDC3C7"),
-                strip.text = ggplot2::element_text(face = "bold", size = 10),
-                panel.grid.minor = ggplot2::element_blank(),
-                panel.grid.major = ggplot2::element_line(color = "#E5E7E9", linetype = "solid")
+            p <- private$.applyStabTheme(
+                p, ggtheme,
+                has_manual_scales = FALSE,
+                base_size = 11,
+                extra = ggplot2::theme(
+                    plot.title = ggplot2::element_text(face = "bold", size = 12.5),
+                    plot.subtitle = ggplot2::element_text(size = 10, margin = ggplot2::margin(b = 8)),
+                    strip.text = ggplot2::element_text(face = "bold", size = 10),
+                    panel.grid.minor = ggplot2::element_blank()
+                )
             )
 
             print(p)
@@ -3363,8 +3305,21 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             state <- image$state
             if (is.null(state)) return(FALSE)
 
-            batch        <- state$batch
-            batchColor   <- if (!is.null(state$batchColor)) state$batchColor else "#1E8449"
+            tc <- private$.themeColors(theme)
+            pal_n <- if (!is.null(state$nBatches) && state$nBatches >= 4L) state$nBatches else 4L
+            pal_cols <- private$.getPaletteColors(pal_n, theme)
+            ref_line_col <- ggplot2::alpha(tc$fg, 0.55)
+            extrap_col <- pal_cols[3]
+            inf_col <- pal_cols[2]
+
+            batch <- state$batch
+            batchColor <- if (!is.null(state$batchIndex) && !is.null(state$nBatches)) {
+                pal_cols[state$batchIndex]
+            } else if (!is.null(state$batchColor)) {
+                state$batchColor
+            } else {
+                pal_cols[1]
+            }
             obs_df       <- state$obs_df
             pred_df      <- state$pred_df
             specType     <- state$specType
@@ -3374,9 +3329,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             ichShelf     <- state$ichShelf
             intercept    <- state$intercept
             slope        <- state$slope
-            extrapCap    <- state$extrapCap
             extrapActive <- isTRUE(state$extrapActive)
-            modelCode    <- state$modelCode
             timeName     <- state$timeName
             depName      <- state$depName
             confLevel    <- if (!is.null(state$confLevel)) state$confLevel else 0.95
@@ -3452,74 +3405,74 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             x_max_val <- t_max_plot
             if (specType %in% c("lower", "both") && !is.null(lsl)) {
                 p <- p +
-                    ggplot2::geom_hline(yintercept = lsl, linetype = "dashed", color = "#7F8C8D", linewidth = 0.8) +
+                    ggplot2::geom_hline(yintercept = lsl, linetype = "dashed", color = ref_line_col, linewidth = 0.8) +
                     ggplot2::annotate(
                         "text", x = x_max_val, y = lsl, label = paste0(" LS = ", lsl),
-                        hjust = 0, vjust = -0.4, size = 3.5, color = "#2C3E50", fontface = "bold"
+                        hjust = 0, vjust = -0.4, size = 3.5, color = tc$fg, fontface = "bold"
                     )
             }
             if (specType %in% c("upper", "both") && !is.null(usl)) {
                 p <- p +
-                    ggplot2::geom_hline(yintercept = usl, linetype = "dashed", color = "#7F8C8D", linewidth = 0.8) +
+                    ggplot2::geom_hline(yintercept = usl, linetype = "dashed", color = ref_line_col, linewidth = 0.8) +
                     ggplot2::annotate(
                         "text", x = x_max_val, y = usl, label = paste0(" US = ", usl),
-                        hjust = 0, vjust = 1.3, size = 3.5, color = "#2C3E50", fontface = "bold"
+                        hjust = 0, vjust = 1.3, size = 3.5, color = tc$fg, fontface = "bold"
                     )
             }
 
             has_shelf <- !is.null(statShelf) && !is.na(statShelf) && is.finite(statShelf) && statShelf > 0
             if (has_shelf) {
                 p <- p +
-                    ggplot2::geom_vline(xintercept = statShelf, linetype = "dashed", color = "#7F8C8D", linewidth = 0.8) +
+                    ggplot2::geom_vline(xintercept = statShelf, linetype = "dashed", color = ref_line_col, linewidth = 0.8) +
                     ggplot2::annotate(
                         "text", x = statShelf, y = Inf,
-                        label = jmvcore::format(.("Statistical SL = {val}"), val = private$.formatNum(statShelf, 4)),
-                        vjust = 1.5, hjust = 0.5, size = 3.5, color = "#2C3E50"
+                        label = jmvcore::format(.("Statistical SL = {val}"), val = private$.formatNum(statShelf, 1)),
+                        vjust = 1.5, hjust = 0.5, size = 3.5, color = tc$fg
                     )
 
                 if (extrapActive && !is.na(ichShelf) && is.finite(ichShelf) && ichShelf < statShelf) {
                     p <- p +
-                        ggplot2::geom_vline(xintercept = ichShelf, linetype = "dotdash", color = "#7D3C98", linewidth = 0.85) +
+                        ggplot2::geom_vline(xintercept = ichShelf, linetype = "dotdash", color = extrap_col, linewidth = 0.85) +
                         ggplot2::annotate(
                             "text", x = ichShelf, y = -Inf,
                             label = jmvcore::format(.("ICH Permitted: {val} mo"), val = private$.formatNum(ichShelf, 1)),
-                            vjust = -0.5, hjust = 1.05, size = 3.3, color = "#7D3C98", fontface = "bold"
+                            vjust = -0.5, hjust = 1.05, size = 3.3, color = extrap_col, fontface = "bold"
                         )
                 }
             } else if (!is.null(statShelf) && is.infinite(statShelf)) {
                 p <- p + ggplot2::annotate(
                     "label", x = x_max_val * 0.5, y = Inf,
                     label = .("Shelf Life > 240 months"),
-                    vjust = 1.8, size = 3.6, color = "#1E8449", fill = "#E8F8F5"
+                    vjust = 1.8, size = 3.6, color = inf_col, fill = tc$bg
                 )
             }
 
             spec_desc_items <- c()
-            if (specType %in% c("lower", "both")) spec_desc_items <- c(spec_desc_items, paste0("LS = ", .("Lower Specification")))
-            if (specType %in% c("upper", "both")) spec_desc_items <- c(spec_desc_items, paste0("US = ", .("Upper Specification")))
+            if (specType %in% c("lower", "both")) spec_desc_items <- c(spec_desc_items, .("LS = Lower Specification"))
+            if (specType %in% c("upper", "both")) spec_desc_items <- c(spec_desc_items, .("US = Upper Specification"))
             spec_caption <- paste(spec_desc_items, collapse = ", ")
 
             trans_type <- if (!is.null(state$trans)) state$trans else "none"
             eq_str <- ""
             if (!is.na(intercept) && !is.na(slope)) {
-                if (trans_type == "log") {
-                    eq_str <- paste0(
-                        .("Equation for fitted line:"), " ", depName, " = ",
+                eq_body <- if (trans_type == "log") {
+                    paste0(
+                        depName, " = ",
                         private$.formatNum(intercept, 3), " \u00D7 exp(",
                         private$.formatNum(slope, 4), " ", timeName, ")"
                     )
                 } else {
                     slope_sign <- if (slope >= 0) " + " else " - "
                     slope_val  <- abs(slope)
-                    eq_str <- paste0(
-                        .("Equation for fitted line:"), " ", depName, " = ",
+                    paste0(
+                        depName, " = ",
                         private$.formatNum(intercept, 3), slope_sign,
                         private$.formatNum(slope_val, 4), " ", timeName
                     )
                 }
+                eq_str <- jmvcore::format(.("Equation for fitted line: {eq}"), eq = eq_body)
             }
-            full_caption <- paste(c(spec_caption, eq_str)[c(spec_caption, eq_str) != ""], collapse = "
-")
+            full_caption <- paste(c(spec_caption, eq_str)[c(spec_caption, eq_str) != ""], collapse = "\n")
 
             p <- p +
                 ggplot2::labs(
@@ -3530,16 +3483,23 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 ) +
                 ggplot2::coord_cartesian(clip = "off", xlim = c(0, x_max_val * 1.08))
 
-            if (!is.null(ggtheme)) p <- p + ggtheme else p <- p + ggplot2::theme_bw(base_size = 11)
-            p <- p + ggplot2::theme(
-                plot.title = ggplot2::element_text(face = "bold", size = 13, hjust = 0.5, color = "#1B365D", margin = ggplot2::margin(b = 10)),
-                plot.caption = ggplot2::element_text(hjust = 0, size = 9.5, color = "#34495E", face = "italic", margin = ggplot2::margin(t = 10)),
-                legend.position = c(0.90, 0.88),
-                legend.background = ggplot2::element_rect(fill = "white", color = NA),
-                legend.key = ggplot2::element_rect(fill = "white", color = NA),
-                legend.text = ggplot2::element_text(size = 9.5),
-                panel.grid.minor = ggplot2::element_blank(),
-                panel.grid.major = ggplot2::element_line(color = "#E5E7E9", linetype = "solid")
+            leg_pos <- if (utils::packageVersion("ggplot2") >= "3.5.0") {
+                list(legend.position = "inside", legend.position.inside = c(0.90, 0.88))
+            } else {
+                list(legend.position = c(0.90, 0.88))
+            }
+            p <- private$.applyStabTheme(
+                p, ggtheme,
+                has_manual_scales = FALSE,
+                base_size = 11,
+                extra = do.call(ggplot2::theme, c(leg_pos, list(
+                    plot.title = ggplot2::element_text(face = "bold", size = 13, hjust = 0.5, margin = ggplot2::margin(b = 10)),
+                    plot.caption = ggplot2::element_text(hjust = 0, size = 9.5, face = "italic", margin = ggplot2::margin(t = 10)),
+                    legend.background = ggplot2::element_rect(fill = ggplot2::alpha(tc$bg, 0.85), color = NA),
+                    legend.key = ggplot2::element_rect(fill = ggplot2::alpha(tc$bg, 0.85), color = NA),
+                    legend.text = ggplot2::element_text(size = 9.5),
+                    panel.grid.minor = ggplot2::element_blank()
+                )))
             )
 
             print(p)
@@ -3549,6 +3509,11 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         .ratePlot = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state)) return(FALSE)
+
+            tc <- private$.themeColors(theme)
+            pal_cols <- private$.getPaletteColors(2L, theme)
+            zero_col <- ggplot2::alpha(tc$fg, 0.55)
+            pooled_col <- pal_cols[2]
 
             df_rates  <- state$df_rates
             cs_slope  <- state$cs_slope
@@ -3583,41 +3548,47 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             p <- ggplot2::ggplot(plot_data, ggplot2::aes(x = Slope, y = Batch, color = Type)) +
                 ggplot2::geom_point(size = 3.5) +
                 ggplot2::geom_errorbar(ggplot2::aes(xmin = Lower, xmax = Upper), orientation = "y", width = 0.25, linewidth = 0.8) +
-                ggplot2::geom_vline(xintercept = 0, linetype = "dashed", color = "#7F8C8D")
+                ggplot2::geom_vline(xintercept = 0, linetype = "dashed", color = zero_col)
 
             if (k >= 2 && !is.na(cs_slope)) {
-                p <- p + ggplot2::geom_vline(xintercept = cs_slope, linetype = "dotted", color = "#8E44AD", linewidth = 0.7)
+                p <- p + ggplot2::geom_vline(xintercept = cs_slope, linetype = "dotted", color = pooled_col, linewidth = 0.7)
             }
 
             conf_pct <- if (!is.null(confLevel)) round(confLevel * 100) else 95
             subtitle_text <- if (k < 2) {
                 jmvcore::format(.("Single batch degradation rate with {pct}% confidence interval"), pct = conf_pct)
             } else if (!is.na(p_slopes)) {
-                paste0(
-                    .("Slopes ANCOVA Test:"), " F = ", private$.formatNum(f_slopes, 2),
-                    ", p = ", private$.formatNum(p_slopes, 4),
-                    " (", if (p_slopes >= alphaPool) .("Slopes are poolable") else .("Slopes differ significantly"), ")"
+                pool_status <- if (p_slopes >= alphaPool) .("Slopes are poolable") else .("Slopes differ significantly")
+                jmvcore::format(
+                    .("Slopes ANCOVA Test: F = {f}, p {p} ({status})"),
+                    f = private$.formatNum(f_slopes, 2),
+                    p = private$.formatPText(p_slopes),
+                    status = pool_status
                 )
             } else {
                 .("Degradation rates across evaluated batches")
             }
 
             p <- p + ggplot2::labs(
-                title = paste0(.("Degradation Rates / Slopes Comparison"), " (", conf_pct, "% CI)"),
+                title = jmvcore::format(.("Degradation Rates / Slopes Comparison ({pct}% CI)"), pct = conf_pct),
                 subtitle = subtitle_text,
-                x = paste0(.("Rate of Change"), " (", depName, " / ", timeName, ")"),
+                x = jmvcore::format(.("Rate of Change ({dep} / {time})"), dep = depName, time = timeName),
                 y = batchName,
                 color = .("Type")
             )
 
-            if (!is.null(ggtheme)) p <- p + ggtheme else p <- p + ggplot2::theme_bw(base_size = 12)
-            p <- p + ggplot2::theme(
-                plot.title = ggplot2::element_text(face = "bold", color = "#1B365D", size = 13),
-                plot.subtitle = ggplot2::element_text(color = "#2C3E50", size = 10, margin = ggplot2::margin(b = 10)),
-                legend.position = "bottom",
-                legend.direction = "horizontal",
-                legend.box = "horizontal",
-                legend.justification = "center"
+            p <- private$.applyStabTheme(
+                p, ggtheme,
+                has_manual_scales = FALSE,
+                base_size = 12,
+                extra = ggplot2::theme(
+                    plot.title = ggplot2::element_text(face = "bold", size = 13),
+                    plot.subtitle = ggplot2::element_text(size = 10, margin = ggplot2::margin(b = 10)),
+                    legend.position = "bottom",
+                    legend.direction = "horizontal",
+                    legend.box = "horizontal",
+                    legend.justification = "center"
+                )
             )
 
             print(p)
@@ -3628,6 +3599,13 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             state <- image$state
             if (is.null(state)) return(FALSE)
 
+            tc <- private$.themeColors(theme)
+            pal_cols <- private$.getPaletteColors(4L, theme, skip_neutral = TRUE)
+            fit_col  <- pal_cols[1]
+            spec_col <- pal_cols[2]
+            srl_col  <- pal_cols[3]
+            sl_col   <- pal_cols[4]
+
             obs_df    <- state$obs_df
             df_env    <- state$df_env
             srl_lower <- state$srl_lower
@@ -3636,13 +3614,13 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             lsl       <- state$lsl
             usl       <- state$usl
             ov_ich    <- state$ov_ich
-            t_star    <- state$t_star
             b_lim     <- state$b_lim
             b_target  <- state$b_target
             selectedModelCode <- state$selectedModelCode
             depName   <- state$depName
             timeName  <- state$timeName
             batchName <- state$batchName
+            k         <- if (!is.null(state$k)) state$k else length(unique(obs_df$Batch))
 
             p <- ggplot2::ggplot(obs_df, ggplot2::aes(x = Time, y = Y)) +
                 ggplot2::geom_point(ggplot2::aes(color = Batch), size = 2.2, alpha = 0.7)
@@ -3651,77 +3629,78 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (specType == "lower") {
                 p <- p + ggplot2::geom_ribbon(
                     data = df_env, ggplot2::aes(x = Time, ymin = PI_Low, ymax = Fit),
-                    fill = "#85C1E9", alpha = 0.25, inherit.aes = FALSE
+                    fill = fit_col, alpha = 0.16, inherit.aes = FALSE
                 ) + ggplot2::geom_ribbon(
                     data = df_env, ggplot2::aes(x = Time, ymin = CI_Low, ymax = Fit),
-                    fill = "#2E86C1", alpha = 0.35, inherit.aes = FALSE
+                    fill = fit_col, alpha = 0.30, inherit.aes = FALSE
                 )
             } else if (specType == "upper") {
                 p <- p + ggplot2::geom_ribbon(
                     data = df_env, ggplot2::aes(x = Time, ymin = Fit, ymax = PI_Upp),
-                    fill = "#85C1E9", alpha = 0.25, inherit.aes = FALSE
+                    fill = fit_col, alpha = 0.16, inherit.aes = FALSE
                 ) + ggplot2::geom_ribbon(
                     data = df_env, ggplot2::aes(x = Time, ymin = Fit, ymax = CI_Upp),
-                    fill = "#2E86C1", alpha = 0.35, inherit.aes = FALSE
+                    fill = fit_col, alpha = 0.30, inherit.aes = FALSE
                 )
             } else {
                 p <- p + ggplot2::geom_ribbon(
                     data = df_env, ggplot2::aes(x = Time, ymin = PI_Low, ymax = PI_Upp),
-                    fill = "#85C1E9", alpha = 0.25, inherit.aes = FALSE
+                    fill = fit_col, alpha = 0.16, inherit.aes = FALSE
                 ) + ggplot2::geom_ribbon(
                     data = df_env, ggplot2::aes(x = Time, ymin = CI_Low, ymax = CI_Upp),
-                    fill = "#2E86C1", alpha = 0.35, inherit.aes = FALSE
+                    fill = fit_col, alpha = 0.30, inherit.aes = FALSE
                 )
             }
 
-            p <- p + ggplot2::geom_line(data = df_env, ggplot2::aes(x = Time, y = Fit), color = "#1B4F72", linewidth = 1.0)
+            p <- p + ggplot2::geom_line(data = df_env, ggplot2::aes(x = Time, y = Fit), color = fit_col, linewidth = 1.0)
 
             # Specification limit lines
             if (specType %in% c("lower", "both") && !is.null(lsl)) {
-                p <- p + ggplot2::geom_hline(yintercept = lsl, linetype = "solid", color = "#C0392B", linewidth = 0.85)
+                p <- p + ggplot2::geom_hline(yintercept = lsl, linetype = "solid", color = spec_col, linewidth = 0.85)
             }
             if (specType %in% c("upper", "both") && !is.null(usl)) {
-                p <- p + ggplot2::geom_hline(yintercept = usl, linetype = "solid", color = "#C0392B", linewidth = 0.85)
+                p <- p + ggplot2::geom_hline(yintercept = usl, linetype = "solid", color = spec_col, linewidth = 0.85)
             }
 
             # Draw SRL lines
             if (!is.null(srl_lower) && is.finite(srl_lower)) {
                 p <- p + ggplot2::geom_hline(
-                    yintercept = srl_lower, linetype = "dashed", color = "#E67E22", linewidth = 0.85
+                    yintercept = srl_lower, linetype = "dashed", color = srl_col, linewidth = 0.85
                 ) + ggplot2::annotate(
                     "text", x = 0, y = srl_lower,
                     label = jmvcore::format(.("Lower SRL: {val}"), val = private$.formatNum(srl_lower, 2)),
-                    hjust = -0.05, vjust = -0.5, size = 3.2, color = "#D35400"
+                    hjust = -0.05, vjust = -0.5, size = 3.2, color = srl_col
                 )
             }
             if (!is.null(srl_upper) && is.finite(srl_upper)) {
                 p <- p + ggplot2::geom_hline(
-                    yintercept = srl_upper, linetype = "dashed", color = "#E67E22", linewidth = 0.85
+                    yintercept = srl_upper, linetype = "dashed", color = srl_col, linewidth = 0.85
                 ) + ggplot2::annotate(
                     "text", x = 0, y = srl_upper,
                     label = jmvcore::format(.("Upper SRL: {val}"), val = private$.formatNum(srl_upper, 2)),
-                    hjust = -0.05, vjust = 1.3, size = 3.2, color = "#D35400"
+                    hjust = -0.05, vjust = 1.3, size = 3.2, color = srl_col
                 )
             }
 
             # Mark Permitted Shelf Life
             if (!is.na(ov_ich) && !is.infinite(ov_ich) && ov_ich > 0) {
                 p <- p + ggplot2::geom_vline(
-                    xintercept = ov_ich, linetype = "longdash", color = "#27AE60", linewidth = 1.0
+                    xintercept = ov_ich, linetype = "longdash", color = sl_col, linewidth = 1.0
                 ) + ggplot2::annotate(
                     "label", x = ov_ich, y = -Inf,
                     label = jmvcore::format(.("Shelf Life: {val} months"), val = private$.formatNum(ov_ich, 1)),
-                    vjust = -0.4, hjust = 1.05, fill = "white", color = "#27AE60", fontface = "bold", size = 3.6,
+                    vjust = -0.4, hjust = 1.05, fill = tc$bg, color = sl_col, fontface = "bold", size = 3.6,
                     label.padding = ggplot2::unit(0.2, "lines"), label.r = ggplot2::unit(0.15, "lines")
                 )
             }
 
             srl_sub <- c()
-            if (!is.null(srl_lower) && is.finite(srl_lower)) srl_sub <- c(srl_sub, paste0(.("Lower SRL:"), " ", private$.formatNum(srl_lower, 1)))
-            if (!is.null(srl_upper) && is.finite(srl_upper)) srl_sub <- c(srl_sub, paste0(.("Upper SRL:"), " ", private$.formatNum(srl_upper, 1)))
-            srl_text <- if (length(srl_sub) > 0) paste0("  |  ", paste(srl_sub, collapse = ", ")) else ""
+            if (!is.null(srl_lower) && is.finite(srl_lower)) srl_sub <- c(srl_sub, jmvcore::format(.("Lower SRL: {val}"), val = private$.formatNum(srl_lower, 1)))
+            if (!is.null(srl_upper) && is.finite(srl_upper)) srl_sub <- c(srl_sub, jmvcore::format(.("Upper SRL: {val}"), val = private$.formatNum(srl_upper, 1)))
 
-            batch_desc <- if (selectedModelCode == 3) {
+            batch_desc <- if (k < 2) {
+                .("Single batch linear regression")
+            } else if (selectedModelCode == 3) {
                 .("Common line across batches")
             } else if (!is.null(b_lim) && !is.na(b_lim) && nzchar(b_lim)) {
                 jmvcore::format(.("Limiting Batch: {batch}"), batch = b_lim)
@@ -3731,27 +3710,33 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 ""
             }
 
+            sub_parts <- c(
+                batch_desc,
+                if (!is.na(ov_ich) && is.finite(ov_ich)) jmvcore::format(.("Permitted Shelf Life: {val} months"), val = private$.formatNum(ov_ich, 1)) else "",
+                if (length(srl_sub) > 0) paste(srl_sub, collapse = ", ") else ""
+            )
+
             p <- p + ggplot2::labs(
-                title = paste0(.("Prediction Intervals & Shelf-Life Release Limits (SRL)"), " (ICH Q1E)"),
-                subtitle = paste0(
-                    batch_desc,
-                    if (!is.na(ov_ich) && is.finite(ov_ich)) paste0("  |  ", .("Permitted Shelf Life:"), " ", private$.formatNum(ov_ich, 1), " ", .("months")) else "",
-                    srl_text
-                ),
+                title = .("Prediction Intervals & Shelf-Life Release Limits (SRL) (ICH Q1E)"),
+                subtitle = paste(sub_parts[nzchar(sub_parts)], collapse = "  |  "),
                 x = timeName,
                 y = depName,
                 color = batchName
             )
 
-            if (!is.null(ggtheme)) p <- p + ggtheme else p <- p + ggplot2::theme_bw(base_size = 12)
-            p <- p + ggplot2::theme(
-                plot.title = ggplot2::element_text(face = "bold", color = "#1B365D", size = 13),
-                plot.subtitle = ggplot2::element_text(color = "#2C3E50", size = 10.5, margin = ggplot2::margin(b = 10)),
-                legend.position = "bottom",
-                legend.direction = "horizontal",
-                legend.box = "horizontal",
-                legend.justification = "center",
-                panel.grid.minor = ggplot2::element_blank()
+            p <- private$.applyStabTheme(
+                p, ggtheme,
+                has_manual_scales = FALSE,
+                base_size = 12,
+                extra = ggplot2::theme(
+                    plot.title = ggplot2::element_text(face = "bold", size = 13),
+                    plot.subtitle = ggplot2::element_text(size = 10.5, margin = ggplot2::margin(b = 10)),
+                    legend.position = "bottom",
+                    legend.direction = "horizontal",
+                    legend.box = "horizontal",
+                    legend.justification = "center",
+                    panel.grid.minor = ggplot2::element_blank()
+                )
             )
 
             print(p)
@@ -3762,41 +3747,40 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             state <- image$state
             if (is.null(state) || is.null(state$df_diag)) return(FALSE)
 
+            tc <- private$.themeColors(theme)
+            pal_cols <- private$.getPaletteColors(4L, theme, skip_neutral = TRUE)
+
             df_diag  <- state$df_diag
             timeName <- if (!is.null(state$timeName)) state$timeName else "Time"
             depName  <- if (!is.null(state$depName)) state$depName else "Residuals"
 
             p1 <- ggplot2::ggplot(df_diag, ggplot2::aes(x = Fitted, y = Residuals)) +
-                ggplot2::geom_point(color = "#2C3E50", alpha = 0.8, size = 2) +
-                ggplot2::geom_hline(yintercept = 0, linetype = "dashed", color = "#E74C3C") +
-                ggplot2::geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = "#2980B9", linewidth = 0.8) +
+                ggplot2::geom_point(color = tc$fg, alpha = 0.75, size = 2) +
+                ggplot2::geom_hline(yintercept = 0, linetype = "dashed", color = pal_cols[2]) +
+                ggplot2::geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = pal_cols[1], linewidth = 0.8) +
                 ggplot2::labs(title = .("Residuals vs Fitted"), x = .("Fitted values"), y = .("Residuals"))
 
             p2 <- ggplot2::ggplot(df_diag, ggplot2::aes(sample = StdResiduals)) +
-                ggplot2::stat_qq(color = "#2C3E50", alpha = 0.8, size = 2) +
-                ggplot2::stat_qq_line(color = "#E74C3C", linewidth = 0.8) +
+                ggplot2::stat_qq(color = tc$fg, alpha = 0.75, size = 2) +
+                ggplot2::stat_qq_line(color = pal_cols[2], linewidth = 0.8) +
                 ggplot2::labs(title = .("Normal Q-Q"), x = .("Theoretical Quantiles"), y = .("Standardized Residuals"))
 
             p3 <- ggplot2::ggplot(df_diag, ggplot2::aes(x = Time, y = Residuals)) +
-                ggplot2::geom_point(color = "#2C3E50", alpha = 0.8, size = 2) +
-                ggplot2::geom_hline(yintercept = 0, linetype = "dashed", color = "#E74C3C") +
-                ggplot2::geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = "#27AE60", linewidth = 0.8) +
+                ggplot2::geom_point(color = tc$fg, alpha = 0.75, size = 2) +
+                ggplot2::geom_hline(yintercept = 0, linetype = "dashed", color = pal_cols[2]) +
+                ggplot2::geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = pal_cols[3], linewidth = 0.8) +
                 ggplot2::labs(title = .("Residuals vs Time"), x = timeName, y = .("Residuals"))
 
             p4 <- ggplot2::ggplot(df_diag, ggplot2::aes(x = Fitted, y = SqrtAbsStdRes)) +
-                ggplot2::geom_point(color = "#2C3E50", alpha = 0.8, size = 2) +
-                ggplot2::geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = "#8E44AD", linewidth = 0.8) +
-                ggplot2::labs(title = .("Scale-Location"), x = .("Fitted values"), y = paste0("\u221a|", .("Standardized Residuals"), "|"))
+                ggplot2::geom_point(color = tc$fg, alpha = 0.75, size = 2) +
+                ggplot2::geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = pal_cols[4], linewidth = 0.8) +
+                ggplot2::labs(title = .("Scale-Location"), x = .("Fitted values"), y = .("\u221a|Standardized Residuals|"))
 
-            apply_theme <- function(p) {
-                if (!is.null(ggtheme)) p <- p + ggtheme else p <- p + ggplot2::theme_bw(base_size = 10)
-                p + ggplot2::theme(plot.title = ggplot2::element_text(face = "bold", size = 11, hjust = 0.5))
-            }
-
-            p1 <- apply_theme(p1)
-            p2 <- apply_theme(p2)
-            p3 <- apply_theme(p3)
-            p4 <- apply_theme(p4)
+            diag_extra <- ggplot2::theme(plot.title = ggplot2::element_text(face = "bold", size = 11, hjust = 0.5))
+            p1 <- private$.applyStabTheme(p1, ggtheme, has_manual_scales = FALSE, base_size = 10, extra = diag_extra)
+            p2 <- private$.applyStabTheme(p2, ggtheme, has_manual_scales = FALSE, base_size = 10, extra = diag_extra)
+            p3 <- private$.applyStabTheme(p3, ggtheme, has_manual_scales = FALSE, base_size = 10, extra = diag_extra)
+            p4 <- private$.applyStabTheme(p4, ggtheme, has_manual_scales = FALSE, base_size = 10, extra = diag_extra)
 
             grid::grid.newpage()
             grid::pushViewport(grid::viewport(layout = grid::grid.layout(2, 2)))
@@ -3841,7 +3825,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     attr = aDef$name,
                     spec = specText,
                     model = res$adoptedModelName,
-                    limitingBatch = if (!is.null(b_lim) && !is.na(b_lim) && nzchar(b_lim)) paste0(.("Batch"), " ", b_lim) else "",
+                    limitingBatch = if (!is.null(b_lim) && !is.na(b_lim) && nzchar(b_lim)) jmvcore::format(.("Batch {batch}"), batch = b_lim) else "",
                     statShelf = stat_s,
                     ichShelf = ich_s,
                     status = statusText
@@ -3872,7 +3856,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 attr = paste0("<b>", .("Overall Product Shelf Life"), "</b>"),
                 spec = ov_spec,
                 model = ov_model,
-                limitingBatch = if (!is.null(governingBatch) && !is.na(governingBatch) && nzchar(governingBatch)) paste0(.("Batch"), " ", governingBatch) else "",
+                limitingBatch = if (!is.null(governingBatch) && !is.na(governingBatch) && nzchar(governingBatch)) jmvcore::format(.("Batch {batch}"), batch = governingBatch) else "",
                 statShelf = if (is.infinite(minStatShelf)) NA_real_ else minStatShelf,
                 ichShelf = if (is.infinite(minIchShelf)) NA_real_ else minIchShelf,
                 status = ov_status
@@ -3887,7 +3871,6 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             table$deleteRows()
 
             attrNames <- names(evaluatedAttrs)
-            n_attrs <- length(attrNames)
             allBatches <- if (isTRUE(evaluatedAttrs[[1]]$isMultifactor)) {
                 unique(unlist(lapply(evaluatedAttrs, function(x) names(x$shelfResults$batchRows))))
             } else {
@@ -3898,7 +3881,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             slot_map <- c(dep = "attr1", dep2 = "attr2", dep3 = "attr3", dep4 = "attr4", dep5 = "attr5")
 
             for (b in allBatches) {
-                batch_label <- if (grepl(" @ ", b)) b else paste0(.("Batch"), " ", b)
+                batch_label <- if (grepl(" @ ", b)) b else jmvcore::format(.("Batch {batch}"), batch = b)
                 vals <- list(
                     batch = batch_label,
                     attr1 = NA_real_,
@@ -3995,6 +3978,14 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             state <- image$state
             if (is.null(state) || is.null(state$evaluatedAttrs)) return(FALSE)
 
+            tc <- private$.themeColors(theme)
+            pal_cols <- private$.getPaletteColors(4L, theme, skip_neutral = TRUE)
+            muted_col <- ggplot2::alpha(tc$fg, 0.65)
+            lim_col <- pal_cols[2]
+            other_col <- pal_cols[1]
+            cap_col <- pal_cols[3]
+            perm_col <- pal_cols[4]
+
             evaluatedAttrs    <- state$evaluatedAttrs
             governingAttrName <- state$governingAttrName
             minIchShelf       <- state$minIchShelf
@@ -4017,8 +4008,11 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
                 val <- if (!is.na(s_stat) && !is.infinite(s_stat)) s_stat else if (!is.na(s_ich) && !is.infinite(s_ich)) s_ich else NA
 
-                label_suffix <- if (!is.null(b_lim) && !is.na(b_lim) && nzchar(b_lim)) paste0(" (", .("Batch"), " ", b_lim, ")") else ""
-                attr_display <- paste0(attrName, label_suffix)
+                attr_display <- if (!is.null(b_lim) && !is.na(b_lim) && nzchar(b_lim)) {
+                    jmvcore::format(.("{attr} (Batch {batch})"), attr = attrName, batch = b_lim)
+                } else {
+                    attrName
+                }
 
                 plotRows[[length(plotRows) + 1]] <- data.frame(
                     Attribute   = attrName,
@@ -4036,7 +4030,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             valid_df <- df_plot[!is.na(df_plot$StatShelf), , drop = FALSE]
             na_df    <- df_plot[is.na(df_plot$StatShelf), , drop = FALSE]
 
-            val_shelf <- valid_df$StatShelf[valid_df$StatShelf < 900]
+            val_shelf <- valid_df$StatShelf
             max_stat  <- if (length(val_shelf) > 0) max(val_shelf, na.rm = TRUE) else t_dur
             max_ref   <- max(c(max_stat, t_dur, if (!is.null(extrapCap) && !is.na(extrapCap) && !is.infinite(extrapCap)) extrapCap else 0, if (!is.null(minIchShelf) && !is.na(minIchShelf) && !is.infinite(minIchShelf)) minIchShelf else 0), na.rm = TRUE)
             max_x     <- max_ref * 1.32
@@ -4045,17 +4039,13 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             if (nrow(valid_df) > 0) {
                 plot_valid <- valid_df
-                plot_valid$PlotShelf <- ifelse(plot_valid$StatShelf >= 900, max_x * 0.90, plot_valid$StatShelf)
-                plot_valid$LabelText <- ifelse(
-                    plot_valid$StatShelf >= 900,
-                    paste0("> ", private$.formatNum(max_stat, 0), " ", .("months")),
-                    paste0(private$.formatNum(plot_valid$StatShelf, 1), " ", .("months"))
-                )
+                plot_valid$PlotShelf <- plot_valid$StatShelf
+                plot_valid$LabelText <- jmvcore::format(.("{val} months"), val = private$.formatNum(plot_valid$StatShelf, 1))
 
                 p <- p + ggplot2::geom_segment(
                     data = plot_valid,
                     ggplot2::aes(x = 0, xend = PlotShelf, y = AttrDisplay, yend = AttrDisplay),
-                    linewidth = 1.2, color = "#2C3E50"
+                    linewidth = 1.2, color = tc$fg
                 ) +
                 ggplot2::geom_point(
                     data = plot_valid,
@@ -4065,7 +4055,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 ggplot2::geom_text(
                     data = plot_valid,
                     ggplot2::aes(x = PlotShelf, label = LabelText),
-                    hjust = -0.2, size = 3.5, fontface = "bold", color = "#2C3E50"
+                    hjust = -0.2, size = 3.5, fontface = "bold", color = tc$fg
                 )
             }
 
@@ -4073,56 +4063,59 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 p <- p + ggplot2::geom_point(
                     data = na_df,
                     ggplot2::aes(x = 0),
-                    color = "#95A5A6", size = 4.0, shape = 4, stroke = 1.5
+                    color = muted_col, size = 4.0, shape = 4, stroke = 1.5
                 ) +
                 ggplot2::geom_text(
                     data = na_df,
-                    ggplot2::aes(x = 0, label = paste0("  [", .("Undetermined"), "]")),
-                    hjust = 0, size = 3.3, fontface = "italic", color = "#7F8C8D"
+                    ggplot2::aes(x = 0, label = paste0("  ", .("[Undetermined]"))),
+                    hjust = 0, size = 3.3, fontface = "italic", color = muted_col
                 )
             }
 
             # Reference line 1: Observed duration
             if (!is.null(t_dur) && !is.na(t_dur) && t_dur > 0) {
-                p <- p + ggplot2::geom_vline(xintercept = t_dur, linetype = "dotted", color = "#7F8C8D", linewidth = 0.9) +
+                p <- p + ggplot2::geom_vline(xintercept = t_dur, linetype = "dotted", color = muted_col, linewidth = 0.9) +
                     ggplot2::annotate(
                         "text", x = t_dur, y = Inf,
                         label = jmvcore::format(.("Observed: {val} months"), val = private$.formatNum(t_dur, 1)),
-                        vjust = 1.5, hjust = 1.05, color = "#7F8C8D", size = 3.2
+                        vjust = 1.5, hjust = 1.05, color = muted_col, size = 3.2
                     )
             }
 
             # Reference line 2: Extrapolation Cap (when extrapCap > t_dur and finite)
             if (!is.null(extrapCap) && !is.na(extrapCap) && !is.infinite(extrapCap) && extrapCap > t_dur) {
-                p <- p + ggplot2::geom_vline(xintercept = extrapCap, linetype = "dashed", color = "#2980B9", linewidth = 0.9) +
+                p <- p + ggplot2::geom_vline(xintercept = extrapCap, linetype = "dashed", color = cap_col, linewidth = 0.9) +
                     ggplot2::annotate(
                         "text", x = extrapCap, y = Inf,
                         label = jmvcore::format(.("Extrapolation Cap: {cap} months"), cap = private$.formatNum(extrapCap, 1)),
-                        vjust = 1.5, hjust = -0.05, color = "#2980B9", size = 3.2
+                        vjust = 1.5, hjust = -0.05, color = cap_col, size = 3.2
                     )
             }
 
             # Reference line 3: Overall Permitted Shelf Life
             ov_shelf <- if (!is.null(minIchShelf) && !is.na(minIchShelf) && !is.infinite(minIchShelf)) minIchShelf else minStatShelf
             if (!is.null(ov_shelf) && !is.na(ov_shelf) && !is.infinite(ov_shelf) && ov_shelf > 0) {
-                p <- p + ggplot2::geom_vline(xintercept = ov_shelf, linetype = "solid", color = "#27AE60", linewidth = 1.1) +
+                p <- p + ggplot2::geom_vline(xintercept = ov_shelf, linetype = "solid", color = perm_col, linewidth = 1.1) +
                     ggplot2::annotate(
                         "text", x = ov_shelf, y = -Inf,
                         label = jmvcore::format(.("Overall Permitted Shelf Life: {val} months"), val = private$.formatNum(ov_shelf, 1)),
-                        vjust = -0.8, hjust = -0.05, color = "#27AE60", fontface = "bold", size = 3.5
+                        vjust = -0.8, hjust = -0.05, color = perm_col, fontface = "bold", size = 3.5
                     )
             }
 
             p <- p + ggplot2::coord_cartesian(xlim = c(0, max_x), clip = "off")
 
-            govBatchText <- if (!is.null(governingBatch) && !is.na(governingBatch) && nzchar(governingBatch)) {
-                paste0(" (", .("Batch"), " ", governingBatch, ")")
-            } else ""
+            lim_cqa_text <- if (!is.null(governingBatch) && !is.na(governingBatch) && nzchar(governingBatch)) {
+                jmvcore::format(.("Limiting CQA: {attr} (Batch {batch})"), attr = governingAttrName, batch = governingBatch)
+            } else {
+                jmvcore::format(.("Limiting CQA: {attr}"), attr = governingAttrName)
+            }
 
             sub_text <- if (!is.null(ov_shelf) && !is.na(ov_shelf)) {
                 paste0(
-                    .("Overall Permitted Shelf Life:"), " ", private$.formatNum(ov_shelf, 1), " ", .("months"),
-                    "  |  ", .("Limiting CQA:"), " ", governingAttrName, govBatchText
+                    jmvcore::format(.("Overall Permitted Shelf Life: {val} months"), val = private$.formatNum(ov_shelf, 1)),
+                    "  |  ",
+                    lim_cqa_text
                 )
             } else ""
 
@@ -4132,27 +4125,305 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 x = .("Shelf Life (months)"),
                 y = .("Quality Attribute"),
                 color = ""
-            )
-
-            if (!is.null(ggtheme)) p <- p + ggtheme else p <- p + ggplot2::theme_bw(base_size = 12)
-            p <- p + ggplot2::scale_color_manual(
+            ) +
+            ggplot2::scale_color_manual(
                 name = "",
-                values = stats::setNames(c("#C0392B", "#1B365D"), c(lim_label, other_label)),
+                values = stats::setNames(c(lim_col, other_col), c(lim_label, other_label)),
                 drop = FALSE
             )
-            p <- p + ggplot2::theme(
-                plot.title = ggplot2::element_text(face = "bold", color = "#1B365D", size = 13),
-                plot.subtitle = ggplot2::element_text(color = "#2C3E50", size = 10.5, margin = ggplot2::margin(b = 10)),
-                legend.position = "bottom",
-                legend.direction = "horizontal",
-                legend.box = "horizontal",
-                legend.justification = "center",
-                panel.grid.minor = ggplot2::element_blank(),
-                plot.margin = ggplot2::margin(t = 8, r = 40, b = 8, l = 8)
+
+            p <- private$.applyStabTheme(
+                p, ggtheme,
+                has_manual_scales = TRUE,
+                base_size = 12,
+                extra = ggplot2::theme(
+                    plot.title = ggplot2::element_text(face = "bold", size = 13),
+                    plot.subtitle = ggplot2::element_text(size = 10.5, margin = ggplot2::margin(b = 10)),
+                    legend.position = "bottom",
+                    legend.direction = "horizontal",
+                    legend.box = "horizontal",
+                    legend.justification = "center",
+                    panel.grid.minor = ggplot2::element_blank(),
+                    plot.margin = ggplot2::margin(t = 8, r = 40, b = 8, l = 8)
+                )
             )
 
             print(p)
             TRUE
+        },
+
+        .extractBaselineDegRate = function(governingRes, specType) {
+            cf <- stats::coef(governingRes$chosenFit)
+            raw_slp <- cf["Time"]
+            if (governingRes$selectedModelCode == 1) {
+                b_lim <- governingRes$shelfResults$limitingBatch
+                sub_b <- if ("Cohort" %in% names(governingRes$dat) && b_lim %in% governingRes$dat$Cohort) {
+                    governingRes$dat[governingRes$dat$Cohort == b_lim, , drop = FALSE]
+                } else {
+                    governingRes$dat[governingRes$dat$Batch == b_lim, , drop = FALSE]
+                }
+                if (nrow(sub_b) >= 2 && length(unique(sub_b$Time)) >= 2) {
+                    raw_slp <- stats::coef(stats::lm(Y_trans ~ Time, data = sub_b))["Time"]
+                }
+            }
+            if (specType %in% c("lower", "both")) -raw_slp else raw_slp
+        },
+
+        .fitTempDegradSlope = function(d_ti, governingRes, has_batch, b_lim) {
+            if (governingRes$selectedModelCode == 1 && has_batch && !is.null(b_lim) && !is.na(b_lim) && b_lim %in% d_ti$Batch) {
+                d_blim <- d_ti[d_ti$Batch == b_lim, ]
+                if (nrow(d_blim) >= 2 && length(unique(d_blim$Time)) >= 2) {
+                    return(stats::coef(stats::lm(Y_fit ~ Time, data = d_blim))["Time"])
+                }
+            }
+            form_ti <- if (has_batch && length(unique(d_ti$Batch)) > 1) Y_fit ~ Batch + Time else Y_fit ~ Time
+            stats::coef(stats::lm(form_ti, data = d_ti))["Time"]
+        },
+
+        .fitEmpiricalArrhenius = function(data, governingRes, timeName, batchName, tempVarName, arrhEa, specType, R_gas) {
+            if (length(tempVarName) == 0 || !nzchar(tempVarName) || !(tempVarName %in% colnames(data))) {
+                return(list(ok = TRUE, ea_use = arrhEa, ea_source_fitted = FALSE, emp_pts = NULL))
+            }
+
+            has_batch <- (length(batchName) > 0 && nzchar(batchName) && batchName %in% colnames(data))
+            cols_to_extract <- if (has_batch) c(governingRes$attrDef$name, timeName, tempVarName, batchName) else c(governingRes$attrDef$name, timeName, tempVarName)
+            sub_t <- jmvcore::naOmit(data[, cols_to_extract])
+            if (has_batch) {
+                colnames(sub_t) <- c("Y", "Time", "Temp", "Batch")
+                sub_t$Batch <- as.factor(sub_t$Batch)
+            } else {
+                colnames(sub_t) <- c("Y", "Time", "Temp")
+            }
+            sub_t$Y <- as.numeric(sub_t$Y)
+            sub_t$Time <- as.numeric(sub_t$Time)
+            sub_t$Temp <- as.numeric(sub_t$Temp)
+
+            if (any(!is.finite(sub_t$Temp)) || any(sub_t$Temp <= -273.15)) {
+                private$.addNotice(
+                    name = "arrh_temp_invalid_notice",
+                    type = jmvcore::NoticeType$WARNING,
+                    content = paste0(
+                        "<b>", .("Model diagnostic warning"), ":</b> ",
+                        .("Temperature variable must contain only finite numeric values above absolute zero (-273.15 °C).")
+                    )
+                )
+                regTable <- self$results$arrhRegTable
+                regTable$deleteRows()
+                regTable$setNote("temp_invalid", .("Temperature variable contains non-finite or physically invalid values."))
+                return(list(ok = FALSE))
+            }
+
+            trans_resp <- governingRes$attrDef$trans
+            if (!is.null(trans_resp) && trans_resp == "log") {
+                sub_t <- sub_t[sub_t$Y > 0, , drop = FALSE]
+                sub_t$Y_fit <- log(sub_t$Y)
+            } else {
+                sub_t$Y_fit <- sub_t$Y
+            }
+
+            u_temps <- sort(unique(sub_t$Temp))
+            valid_temps <- numeric()
+            k_vals <- numeric()
+            b_lim <- governingRes$shelfResults$limitingBatch
+
+            for (u_t in u_temps) {
+                d_ti <- sub_t[sub_t$Temp == u_t, ]
+                if (nrow(d_ti) >= 2 && length(unique(d_ti$Time)) >= 2) {
+                    s_ti <- private$.fitTempDegradSlope(d_ti, governingRes, has_batch, b_lim)
+                    ki <- if (specType %in% c("lower", "both")) -s_ti else s_ti
+                    if (!is.na(ki) && ki > 0) {
+                        valid_temps <- c(valid_temps, u_t)
+                        k_vals <- c(k_vals, ki)
+                    }
+                }
+            }
+
+            regTable <- self$results$arrhRegTable
+            regTable$deleteRows()
+            if (length(valid_temps) < 2) {
+                regTable$setNote("insufficient_temps", .("At least 2 temperature groups with observed degradation are required to fit Arrhenius kinetics."))
+                return(list(ok = TRUE, ea_use = arrhEa, ea_source_fitted = FALSE, emp_pts = NULL))
+            }
+
+            df_reg <- data.frame(ln_k = log(k_vals), inv_T = 1 / (valid_temps + 273.15))
+            fit_reg <- stats::lm(ln_k ~ inv_T, data = df_reg)
+            cf_reg <- stats::coef(fit_reg)
+            se_reg <- summary(fit_reg)$coefficients
+            df_res <- stats::df.residual(fit_reg)
+
+            ea_fitted_kJ <- -cf_reg["inv_T"] * R_gas / 1000
+            beta_0 <- cf_reg["(Intercept)"]
+
+            calc_ci <- function(est, se) {
+                if (df_res >= 1 && !is.na(se)) {
+                    t_crit <- stats::qt(0.975, df = df_res)
+                    c(est - t_crit * se, est + t_crit * se)
+                } else {
+                    c(NA_real_, NA_real_)
+                }
+            }
+
+            se_ea <- if (nrow(se_reg) >= 2 && !is.nan(se_reg[2, 2])) se_reg[2, 2] * R_gas / 1000 else NA_real_
+            t_ea  <- if (nrow(se_reg) >= 2 && !is.nan(se_reg[2, 3])) -se_reg[2, 3] else NA_real_
+            p_ea  <- if (nrow(se_reg) >= 2 && !is.nan(se_reg[2, 4])) se_reg[2, 4] else NA_real_
+            ea_ci <- calc_ci(ea_fitted_kJ, se_ea)
+
+            se_b0 <- if (nrow(se_reg) >= 1 && !is.nan(se_reg[1, 2])) se_reg[1, 2] else NA_real_
+            t_b0  <- if (nrow(se_reg) >= 1 && !is.nan(se_reg[1, 3])) se_reg[1, 3] else NA_real_
+            p_b0  <- if (nrow(se_reg) >= 1 && !is.nan(se_reg[1, 4])) se_reg[1, 4] else NA_real_
+            b0_ci <- calc_ci(beta_0, se_b0)
+
+            regTable$addRow(rowKey = "Ea", values = list(
+                param = .("Activation Energy (Ea, kJ/mol)"),
+                est = ea_fitted_kJ, se = se_ea, t = t_ea, p = p_ea,
+                ciLower = ea_ci[1], ciUpper = ea_ci[2]
+            ))
+            regTable$addRow(rowKey = "lnA", values = list(
+                param = .("Pre-exponential factor (ln A)"),
+                est = beta_0, se = se_b0, t = t_b0, p = p_b0,
+                ciLower = b0_ci[1], ciUpper = b0_ci[2]
+            ))
+            regTable$setNote("r2_note", jmvcore::format(.("Coefficient of determination: R² = {r2}."), r2 = private$.formatNum(summary(fit_reg)$r.squared, 4)))
+
+            dropped_temps <- setdiff(u_temps, valid_temps)
+            regTable$setNote("dropped_temps_note", if (length(dropped_temps) > 0) {
+                jmvcore::format(.("Temperature group(s) ({temps} °C) excluded from Arrhenius regression due to non-positive degradation rate."), temps = paste(dropped_temps, collapse = ", "))
+            } else NULL)
+            regTable$setNote("df0_note", if (df_res == 0) {
+                .("Residual degrees of freedom is 0; statistical inference and confidence intervals cannot be evaluated.")
+            } else NULL)
+
+            ea_use <- arrhEa
+            ea_source_fitted <- FALSE
+            if (ea_fitted_kJ > 10 && ea_fitted_kJ < 300) {
+                ea_use <- ea_fitted_kJ
+                ea_source_fitted <- TRUE
+                regTable$setNote("ea_out_of_range", NULL)
+            } else {
+                regTable$setNote("ea_out_of_range", jmvcore::format(
+                    .("Fitted activation energy ({ea} kJ/mol) falls outside the plausible range (10–300 kJ/mol); falling back to specified Ea ({ea_spec} kJ/mol)."),
+                    ea = private$.formatNum(ea_fitted_kJ, 1),
+                    ea_spec = arrhEa
+                ))
+            }
+
+            list(
+                ok = TRUE, ea_use = ea_use, ea_source_fitted = ea_source_fitted,
+                emp_pts = list(InvT = 1000 / (valid_temps + 273.15), ln_k = log(k_vals), TempC = valid_temps)
+            )
+        },
+
+        .populateArrhZoneTable = function(
+            arrhTempLong, arrhRhLong, arrhTempAcc, arrhRhAcc, arrhB,
+            ea_use, ea_source_fitted, is_k_valid, is_shelf_valid,
+            k_acc, shelf_acc, evalIsLong, extrapCap, R_gas
+        ) {
+            zones <- list(
+                list(
+                    name = jmvcore::format(.("Long-term Storage ({temp}°C / {rh}% RH)"), temp = arrhTempLong, rh = arrhRhLong),
+                    temp = arrhTempLong, rh = arrhRhLong,
+                    note = if (evalIsLong) .("Empirical Baseline (Study Condition)") else .("Target Registration Condition")
+                ),
+                list(name = .("Intermediate Condition (Zone IVa)"), temp = 30.0, rh = 65.0, note = .("Tropical Climates")),
+                list(name = .("Hot & Humid Condition (Zone IVb)"), temp = 30.0, rh = 75.0, note = .("Extreme Climates")),
+                list(name = .("Refrigerated Storage (Cold Chain)"), temp = 5.0, rh = 0.0, note = .("2°C – 8°C Protected")),
+                list(
+                    name = jmvcore::format(.("Accelerated Condition ({temp}°C / {rh}% RH)"), temp = arrhTempAcc, rh = arrhRhAcc),
+                    temp = arrhTempAcc, rh = arrhRhAcc,
+                    note = if (evalIsLong) .("Accelerated Stress Condition") else .("Empirical Baseline (Study Condition)")
+                )
+            )
+
+            arrhTable <- self$results$arrhTable
+            arrhTable$deleteRows()
+            arrhTable$setNote("ea_source", if (ea_source_fitted) {
+                jmvcore::format(.("Projections use empirically fitted activation energy Ea = {ea} kJ/mol from multi-temperature regression."), ea = private$.formatNum(ea_use, 1))
+            } else {
+                jmvcore::format(.("Projections use user-specified activation energy Ea = {ea} kJ/mol."), ea = private$.formatNum(ea_use, 1))
+            })
+
+            for (idx in seq_along(zones)) {
+                zn <- zones[[idx]]
+                if (is_k_valid) {
+                    inv_diff <- (1 / (zn$temp + 273.15)) - (1 / (arrhTempAcc + 273.15))
+                    af_i <- exp((ea_use * 1000 / R_gas) * inv_diff + arrhB * (arrhRhAcc - zn$rh))
+                    rate_i <- k_acc / af_i
+                    if (is_shelf_valid) {
+                        raw_pred_sl_i <- if (is.infinite(shelf_acc)) Inf else shelf_acc * af_i
+                        if (!is.na(extrapCap) && is.finite(extrapCap) && (is.infinite(raw_pred_sl_i) || raw_pred_sl_i > extrapCap)) {
+                            pred_sl_i <- extrapCap
+                            note_i <- paste0(zn$note, " \u2013 ", jmvcore::format(.("Capped by ICH Q1E extrapolation limit ({cap} months)"), cap = private$.formatNum(extrapCap, 1)))
+                        } else {
+                            pred_sl_i <- raw_pred_sl_i
+                            note_i <- zn$note
+                        }
+                    } else {
+                        pred_sl_i <- NA_real_
+                        note_i <- .("Undetermined")
+                    }
+                } else {
+                    af_i <- NA_real_; rate_i <- NA_real_; pred_sl_i <- NA_real_; note_i <- .("Undetermined")
+                }
+
+                arrhTable$addRow(rowKey = paste0("z_", idx), values = list(
+                    zone = zn$name, temp = zn$temp, rh = zn$rh,
+                    af = af_i, rate = rate_i, predShelf = pred_sl_i, extrapNote = note_i
+                ))
+            }
+        },
+
+        .populateArrhSensTable = function(
+            arrhTempLong, arrhRhLong, arrhTempAcc, arrhRhAcc, arrhB,
+            ea_use, is_k_valid, is_shelf_valid, base_shelf, evalIsLong, extrapCap, R_gas
+        ) {
+            sensTable <- self$results$arrhSensTable
+            sensTable$deleteRows()
+
+            tgt_temp <- if (evalIsLong) arrhTempAcc else arrhTempLong
+            if (is.function(sensTable$getColumn)) {
+                col_pred <- sensTable$getColumn("predShelf")
+                if (!is.null(col_pred) && is.function(col_pred$setTitle)) {
+                    col_pred$setTitle(jmvcore::format(.("Predicted Shelf Life at {temp}°C (months)"), temp = tgt_temp))
+                }
+                col_af <- sensTable$getColumn("af")
+                if (!is.null(col_af) && is.function(col_af$setTitle)) {
+                    col_af$setTitle(jmvcore::format(.("Acceleration Factor ({t1}°C vs {t2}°C)"), t1 = arrhTempAcc, t2 = arrhTempLong))
+                }
+            }
+
+            ea_values <- sort(unique(c(50.0, 60.0, 70.0, 80.0, 83.14, 90.0, 100.0, 110.0, 120.0, round(ea_use, 2))))
+            inv_diff_25 <- (1 / (arrhTempLong + 273.15)) - (1 / (arrhTempAcc + 273.15))
+            rh_diff_25  <- arrhRhAcc - arrhRhLong
+
+            for (idx in seq_along(ea_values)) {
+                ea_val <- ea_values[idx]
+                if (is_k_valid && is_shelf_valid) {
+                    af_val <- exp((ea_val * 1000 / R_gas) * inv_diff_25 + arrhB * rh_diff_25)
+                    raw_pred <- if (is.infinite(base_shelf)) Inf else if (evalIsLong) base_shelf / af_val else base_shelf * af_val
+                    pred_val <- if (!is.na(extrapCap) && is.finite(extrapCap) && (is.infinite(raw_pred) || raw_pred > extrapCap)) extrapCap else raw_pred
+                } else {
+                    af_val <- NA_real_; pred_val <- NA_real_
+                }
+
+                risk_text <- if (ea_val <= 60) {
+                    .("Highly Conservative (Low thermal sensitivity)")
+                } else if (ea_val < 80) {
+                    .("Moderately Conservative")
+                } else if (abs(ea_val - 83.14) < 1.0) {
+                    .("Consensus Benchmark (20 kcal/mol)")
+                } else if (ea_val <= 100) {
+                    .("Standard Activation Energy")
+                } else {
+                    .("Optimistic (High thermal sensitivity)")
+                }
+                if (abs(ea_val - ea_use) < 0.05) {
+                    risk_text <- jmvcore::format(.("{assessment} [In use]"), assessment = risk_text)
+                }
+
+                sensTable$addRow(rowKey = paste0("ea_", idx), values = list(
+                    ea = ea_val, af = af_val, predShelf = pred_val, assessment = risk_text
+                ))
+            }
         },
 
         .runArrhenius = function(
@@ -4175,33 +4446,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 return()
             }
 
-            chosenFit <- governingRes$chosenFit
-            cf <- stats::coef(chosenFit)
             specType <- governingRes$attrDef$specType
-
-            if (governingRes$selectedModelCode == 1) {
-                b_lim <- governingRes$shelfResults$limitingBatch
-                sub_b <- if ("Cohort" %in% names(governingRes$dat) && b_lim %in% governingRes$dat$Cohort) {
-                    governingRes$dat[governingRes$dat$Cohort == b_lim, , drop = FALSE]
-                } else {
-                    governingRes$dat[governingRes$dat$Batch == b_lim, , drop = FALSE]
-                }
-                if (nrow(sub_b) >= 2 && length(unique(sub_b$Time)) >= 2) {
-                    fit_b <- stats::lm(Y_trans ~ Time, data = sub_b)
-                    raw_slp <- stats::coef(fit_b)["Time"]
-                } else {
-                    raw_slp <- cf["Time"]
-                }
-            } else {
-                raw_slp <- cf["Time"]
-            }
-
-            if (specType %in% c("lower", "both")) {
-                k_eval <- -raw_slp
-            } else {
-                k_eval <- raw_slp
-            }
-
+            k_eval <- private$.extractBaselineDegRate(governingRes, specType)
             is_k_valid <- (!is.na(k_eval) && k_eval > 0)
             if (!is_k_valid) {
                 private$.addNotice(
@@ -4228,346 +4474,31 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
 
             R_gas <- 8.314462618
+            emp <- private$.fitEmpiricalArrhenius(data, governingRes, timeName, batchName, tempVarName, arrhEa, specType, R_gas)
+            if (!isTRUE(emp$ok)) return()
 
-            calcAF = function(t_tgt, rh_tgt, ea_use = arrhEa) {
-                inv_diff <- (1 / (t_tgt + 273.15)) - (1 / (arrhTempAcc + 273.15))
-                rh_diff  <- arrhRhAcc - rh_tgt
-                af_val   <- exp((ea_use * 1000 / R_gas) * inv_diff + arrhB * rh_diff)
-                return(af_val)
-            }
+            ea_use <- emp$ea_use
+            inv_diff_nom <- (1 / (arrhTempLong + 273.15)) - (1 / (arrhTempAcc + 273.15))
+            af_long_nominal <- exp((ea_use * 1000 / R_gas) * inv_diff_nom + arrhB * (arrhRhAcc - arrhRhLong))
 
-            ea_use <- arrhEa
-            ea_source_fitted <- FALSE
-            emp_pts <- NULL
-
-            # Multi-temperature empirical regression if tempVar supplied
-            if (length(tempVarName) > 0 && nzchar(tempVarName) && tempVarName %in% colnames(data)) {
-                has_batch <- (length(batchName) > 0 && nzchar(batchName) && batchName %in% colnames(data))
-                cols_to_extract <- if (has_batch) c(governingRes$attrDef$name, timeName, tempVarName, batchName) else c(governingRes$attrDef$name, timeName, tempVarName)
-                sub_t <- jmvcore::naOmit(data[, cols_to_extract])
-                if (has_batch) {
-                    colnames(sub_t) <- c("Y", "Time", "Temp", "Batch")
-                    sub_t$Batch <- as.factor(sub_t$Batch)
-                } else {
-                    colnames(sub_t) <- c("Y", "Time", "Temp")
-                }
-                sub_t$Y <- as.numeric(sub_t$Y)
-                sub_t$Time <- as.numeric(sub_t$Time)
-                sub_t$Temp <- as.numeric(sub_t$Temp)
-
-                if (any(!is.finite(sub_t$Temp)) || any(sub_t$Temp <= -273.15)) {
-                    private$.addNotice(
-                        name = "arrh_temp_invalid_notice",
-                        type = jmvcore::NoticeType$WARNING,
-                        content = paste0(
-                            "<b>", .("Model diagnostic warning"), ":</b> ",
-                            .("Temperature variable must contain only finite numeric values above absolute zero (-273.15 °C).")
-                        )
-                    )
-                    regTable <- self$results$arrhRegTable
-                    regTable$deleteRows()
-                    regTable$setNote("temp_invalid", .("Temperature variable contains non-finite or physically invalid values."))
-                    return()
-                }
-
-                # Response transformation for Arrhenius rate estimation (first-order vs zero-order)
-                trans_resp <- governingRes$attrDef$trans
-                if (!is.null(trans_resp) && trans_resp == "log") {
-                    sub_t <- sub_t[sub_t$Y > 0, , drop = FALSE]
-                    sub_t$Y_fit <- log(sub_t$Y)
-                } else {
-                    sub_t$Y_fit <- sub_t$Y
-                }
-
-                u_temps <- sort(unique(sub_t$Temp))
-                valid_temps <- numeric()
-                k_vals <- numeric()
-                b_lim <- governingRes$shelfResults$limitingBatch
-                used_model1_batch <- FALSE
-                used_ancova_batch <- FALSE
-
-                for (i in seq_along(u_temps)) {
-                    d_ti <- sub_t[sub_t$Temp == u_temps[i], ]
-                    if (nrow(d_ti) >= 2 && length(unique(d_ti$Time)) >= 2) {
-                        # If baseline is Model 1 (heterogeneous slopes) and governing batch present, estimate governing batch slope
-                        if (governingRes$selectedModelCode == 1 && has_batch && !is.null(b_lim) && !is.na(b_lim) && b_lim %in% d_ti$Batch) {
-                            d_blim <- d_ti[d_ti$Batch == b_lim, ]
-                            if (nrow(d_blim) >= 2 && length(unique(d_blim$Time)) >= 2) {
-                                f_ti <- stats::lm(Y_fit ~ Time, data = d_blim)
-                                s_ti <- stats::coef(f_ti)["Time"]
-                                used_model1_batch <- TRUE
-                            } else if (length(unique(d_ti$Batch)) > 1) {
-                                f_ti <- stats::lm(Y_fit ~ Batch + Time, data = d_ti)
-                                s_ti <- stats::coef(f_ti)["Time"]
-                                used_ancova_batch <- TRUE
-                            } else {
-                                f_ti <- stats::lm(Y_fit ~ Time, data = d_ti)
-                                s_ti <- stats::coef(f_ti)["Time"]
-                            }
-                        } else if (has_batch && length(unique(d_ti$Batch)) > 1) {
-                            f_ti <- stats::lm(Y_fit ~ Batch + Time, data = d_ti)
-                            s_ti <- stats::coef(f_ti)["Time"]
-                            used_ancova_batch <- TRUE
-                        } else {
-                            f_ti <- stats::lm(Y_fit ~ Time, data = d_ti)
-                            s_ti <- stats::coef(f_ti)["Time"]
-                        }
-                        ki <- if (specType %in% c("lower", "both")) -s_ti else s_ti
-                        if (!is.na(ki) && ki > 0) {
-                            valid_temps <- c(valid_temps, u_temps[i])
-                            k_vals <- c(k_vals, ki)
-                        }
-                    }
-                }
-
-                if (length(valid_temps) >= 2) {
-                    inv_T_vals <- 1 / (valid_temps + 273.15)
-                    df_reg <- data.frame(ln_k = log(k_vals), inv_T = inv_T_vals)
-                    fit_reg <- stats::lm(ln_k ~ inv_T, data = df_reg)
-                    cf_reg <- stats::coef(fit_reg)
-                    se_reg <- summary(fit_reg)$coefficients
-                    df_res <- stats::df.residual(fit_reg)
-
-                    beta_1 <- cf_reg["inv_T"]
-                    beta_0 <- cf_reg["(Intercept)"]
-                    ea_fitted_kJ <- -beta_1 * R_gas / 1000
-
-                    se_ea <- if (nrow(se_reg) >= 2 && !is.nan(se_reg[2, 2])) se_reg[2, 2] * R_gas / 1000 else NA_real_
-                    t_ea  <- if (nrow(se_reg) >= 2 && !is.nan(se_reg[2, 3])) -se_reg[2, 3] else NA_real_
-                    p_ea  <- if (nrow(se_reg) >= 2 && !is.nan(se_reg[2, 4])) se_reg[2, 4] else NA_real_
-
-                    if (df_res >= 1 && !is.na(se_ea)) {
-                        t_crit <- stats::qt(0.975, df = df_res)
-                        ea_ci_lower <- ea_fitted_kJ - t_crit * se_ea
-                        ea_ci_upper <- ea_fitted_kJ + t_crit * se_ea
-                    } else {
-                        ea_ci_lower <- NA_real_
-                        ea_ci_upper <- NA_real_
-                    }
-
-                    se_b0 <- if (nrow(se_reg) >= 1 && !is.nan(se_reg[1, 2])) se_reg[1, 2] else NA_real_
-                    t_b0  <- if (nrow(se_reg) >= 1 && !is.nan(se_reg[1, 3])) se_reg[1, 3] else NA_real_
-                    p_b0  <- if (nrow(se_reg) >= 1 && !is.nan(se_reg[1, 4])) se_reg[1, 4] else NA_real_
-
-                    if (df_res >= 1 && !is.na(se_b0)) {
-                        t_crit <- stats::qt(0.975, df = df_res)
-                        b0_ci_lower <- beta_0 - t_crit * se_b0
-                        b0_ci_upper <- beta_0 + t_crit * se_b0
-                    } else {
-                        b0_ci_lower <- NA_real_
-                        b0_ci_upper <- NA_real_
-                    }
-
-                    regTable <- self$results$arrhRegTable
-                    regTable$deleteRows()
-                    regTable$addRow(rowKey = "Ea", values = list(
-                        param = .("Activation Energy (Ea, kJ/mol)"),
-                        est = ea_fitted_kJ,
-                        se = se_ea,
-                        t = t_ea,
-                        p = p_ea,
-                        ciLower = ea_ci_lower,
-                        ciUpper = ea_ci_upper
-                    ))
-                    regTable$addRow(rowKey = "lnA", values = list(
-                        param = .("Pre-exponential factor (ln A)"),
-                        est = beta_0,
-                        se = se_b0,
-                        t = t_b0,
-                        p = p_b0,
-                        ciLower = b0_ci_lower,
-                        ciUpper = b0_ci_upper
-                    ))
-                    r2_val <- summary(fit_reg)$r.squared
-                    regTable$setNote("r2_note", jmvcore::format(.("Coefficient of determination: R² = {r2}."), r2 = private$.formatNum(r2_val, 4)))
-
-                    dropped_temps <- setdiff(u_temps, valid_temps)
-                    if (length(dropped_temps) > 0) {
-                        regTable$setNote("dropped_temps_note", jmvcore::format(
-                            .("Temperature group(s) ({temps} °C) excluded from Arrhenius regression due to non-positive degradation rate."),
-                            temps = paste(dropped_temps, collapse = ", ")
-                        ))
-                    } else {
-                        regTable$setNote("dropped_temps_note", NULL)
-                    }
-
-                    if (df_res == 0) {
-                        regTable$setNote("df0_note", .("Residual degrees of freedom is 0; statistical inference and confidence intervals cannot be evaluated."))
-                    } else {
-                        regTable$setNote("df0_note", NULL)
-                    }
-
-                    if (ea_fitted_kJ > 10 && ea_fitted_kJ < 300) {
-                        ea_use <- ea_fitted_kJ
-                        ea_source_fitted <- TRUE
-                        regTable$setNote("ea_out_of_range", NULL)
-                    } else {
-                        regTable$setNote("ea_out_of_range", jmvcore::format(
-                            .("Fitted activation energy ({ea} kJ/mol) falls outside the plausible range (10–300 kJ/mol); falling back to specified Ea ({ea_spec} kJ/mol)."),
-                            ea = private$.formatNum(ea_fitted_kJ, 1),
-                            ea_spec = arrhEa
-                        ))
-                    }
-
-                    emp_pts <- list(
-                        InvT = 1000 / (valid_temps + 273.15),
-                        ln_k = log(k_vals),
-                        TempC = valid_temps
-                    )
-                } else {
-                    regTable <- self$results$arrhRegTable
-                    regTable$deleteRows()
-                    regTable$setNote("insufficient_temps", .("At least 2 temperature groups with observed degradation are required to fit Arrhenius kinetics."))
-                }
-            }
-
-            af_long_nominal <- calcAF(arrhTempLong, arrhRhLong, ea_use = ea_use)
-
-            # Determine k_acc and accelerated shelf-life baseline
-            if (is_k_valid) {
-                if (evalIsLong) {
-                    k_acc <- k_eval * af_long_nominal
-                } else {
-                    k_acc <- k_eval
-                }
+            k_acc <- if (is_k_valid) (if (evalIsLong) k_eval * af_long_nominal else k_eval) else NA_real_
+            shelf_acc <- if (is_shelf_valid && is_k_valid) {
+                if (evalIsLong) (if (is.infinite(base_shelf)) Inf else base_shelf / af_long_nominal) else base_shelf
             } else {
-                k_acc <- NA_real_
-            }
-            if (is_shelf_valid && is_k_valid) {
-                if (evalIsLong) {
-                    shelf_acc <- if (is.infinite(base_shelf)) Inf else base_shelf / af_long_nominal
-                } else {
-                    shelf_acc <- base_shelf
-                }
-            } else {
-                shelf_acc <- NA_real_
+                NA_real_
             }
 
-            zones <- list(
-                list(
-                    name = jmvcore::format(.("Long-term Storage ({temp}°C / {rh}% RH)"), temp = arrhTempLong, rh = arrhRhLong),
-                    temp = arrhTempLong,
-                    rh = arrhRhLong,
-                    note = if (evalIsLong) .("Empirical Baseline (Study Condition)") else .("Target Registration Condition")
-                ),
-                list(name = .("Intermediate Condition (Zone IVa)"), temp = 30.0, rh = 65.0, note = .("Tropical Climates")),
-                list(name = .("Hot & Humid Condition (Zone IVb)"), temp = 30.0, rh = 75.0, note = .("Extreme Climates")),
-                list(name = .("Refrigerated Storage (Cold Chain)"), temp = 5.0, rh = 0.0, note = .("2°C – 8°C Protected")),
-                list(
-                    name = jmvcore::format(.("Accelerated Condition ({temp}°C / {rh}% RH)"), temp = arrhTempAcc, rh = arrhRhAcc),
-                    temp = arrhTempAcc,
-                    rh = arrhRhAcc,
-                    note = if (evalIsLong) .("Accelerated Stress Condition") else .("Empirical Baseline (Study Condition)")
-                )
+            private$.populateArrhZoneTable(
+                arrhTempLong, arrhRhLong, arrhTempAcc, arrhRhAcc, arrhB,
+                ea_use, emp$ea_source_fitted, is_k_valid, is_shelf_valid,
+                k_acc, shelf_acc, evalIsLong, extrapCap, R_gas
             )
 
-            arrhTable <- self$results$arrhTable
-            arrhTable$deleteRows()
-
-            if (ea_source_fitted) {
-                arrhTable$setNote("ea_source", jmvcore::format(.("Projections use empirically fitted activation energy Ea = {ea} kJ/mol from multi-temperature regression."), ea = private$.formatNum(ea_use, 1)))
-            } else {
-                arrhTable$setNote("ea_source", jmvcore::format(.("Projections use user-specified activation energy Ea = {ea} kJ/mol."), ea = private$.formatNum(ea_use, 1)))
-            }
-
-            for (idx in seq_along(zones)) {
-                zn <- zones[[idx]]
-                if (is_k_valid) {
-                    af_i <- calcAF(zn$temp, zn$rh, ea_use = ea_use)
-                    rate_i <- k_acc / af_i
-                    if (is_shelf_valid) {
-                        raw_pred_sl_i <- if (is.infinite(shelf_acc)) Inf else shelf_acc * af_i
-                        if (!is.na(extrapCap) && is.finite(extrapCap) && (is.infinite(raw_pred_sl_i) || raw_pred_sl_i > extrapCap)) {
-                            pred_sl_i <- extrapCap
-                            note_i <- paste0(zn$note, " \u2013 ", jmvcore::format(.("Capped by ICH Q1E extrapolation limit ({cap} months)"), cap = private$.formatNum(extrapCap, 1)))
-                        } else {
-                            pred_sl_i <- raw_pred_sl_i
-                            note_i <- zn$note
-                        }
-                    } else {
-                        pred_sl_i <- NA_real_
-                        note_i <- .("Undetermined")
-                    }
-                } else {
-                    af_i <- NA_real_
-                    rate_i <- NA_real_
-                    pred_sl_i <- NA_real_
-                    note_i <- .("Undetermined")
-                }
-
-                arrhTable$addRow(rowKey = paste0("z_", idx), values = list(
-                    zone = zn$name,
-                    temp = zn$temp,
-                    rh = zn$rh,
-                    af = af_i,
-                    rate = rate_i,
-                    predShelf = pred_sl_i,
-                    extrapNote = note_i
-                ))
-            }
-
             if (showArrhSens) {
-                sensTable <- self$results$arrhSensTable
-                sensTable$deleteRows()
-
-                tgt_temp <- if (evalIsLong) arrhTempAcc else arrhTempLong
-                if (is.function(sensTable$getColumn)) {
-                    col_pred <- sensTable$getColumn('predShelf')
-                    if (!is.null(col_pred) && is.function(col_pred$setTitle)) {
-                        col_pred$setTitle(jmvcore::format(.("Predicted Shelf Life at {temp}°C (months)"), temp = tgt_temp))
-                    }
-                    col_af <- sensTable$getColumn('af')
-                    if (!is.null(col_af) && is.function(col_af$setTitle)) {
-                        col_af$setTitle(jmvcore::format(.("Acceleration Factor ({t1}°C vs {t2}°C)"), t1 = arrhTempAcc, t2 = arrhTempLong))
-                    }
-                }
-
-                ea_values <- sort(unique(c(50.0, 60.0, 70.0, 80.0, 83.14, 90.0, 100.0, 110.0, 120.0, round(ea_use, 2))))
-                inv_diff_25 <- (1 / (arrhTempLong + 273.15)) - (1 / (arrhTempAcc + 273.15))
-                rh_diff_25  <- arrhRhAcc - arrhRhLong
-
-                for (idx in seq_along(ea_values)) {
-                    ea_val <- ea_values[idx]
-                    if (is_k_valid && is_shelf_valid) {
-                        af_val <- exp((ea_val * 1000 / R_gas) * inv_diff_25 + arrhB * rh_diff_25)
-                        if (evalIsLong) {
-                            raw_pred <- if (is.infinite(base_shelf)) Inf else base_shelf / af_val
-                        } else {
-                            raw_pred <- if (is.infinite(base_shelf)) Inf else base_shelf * af_val
-                        }
-                        if (!is.na(extrapCap) && is.finite(extrapCap) && (is.infinite(raw_pred) || raw_pred > extrapCap)) {
-                            pred_val <- extrapCap
-                        } else {
-                            pred_val <- raw_pred
-                        }
-                    } else {
-                        af_val <- NA_real_
-                        pred_val <- NA_real_
-                    }
-
-                    risk_text <- if (ea_val <= 60) {
-                        .("Highly Conservative (Low thermal sensitivity)")
-                    } else if (ea_val < 80) {
-                        .("Moderately Conservative")
-                    } else if (abs(ea_val - 83.14) < 1.0) {
-                        .("Consensus Benchmark (20 kcal/mol)")
-                    } else if (ea_val <= 100) {
-                        .("Standard Activation Energy")
-                    } else {
-                        .("Optimistic (High thermal sensitivity)")
-                    }
-
-                    if (abs(ea_val - ea_use) < 0.05) {
-                        risk_text <- paste0(risk_text, " [", .("In use"), "]")
-                    }
-
-                    sensTable$addRow(rowKey = paste0("ea_", idx), values = list(
-                        ea = ea_val,
-                        af = af_val,
-                        predShelf = pred_val,
-                        assessment = risk_text
-                    ))
-                }
+                private$.populateArrhSensTable(
+                    arrhTempLong, arrhRhLong, arrhTempAcc, arrhRhAcc, arrhB,
+                    ea_use, is_k_valid, is_shelf_valid, base_shelf, evalIsLong, extrapCap, R_gas
+                )
             }
 
             y0_val <- if (!is.null(governingRes$dat) && !is.null(governingRes$dat$Y)) {
@@ -4575,22 +4506,12 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             } else if (specType %in% c("lower", "both")) 100.0 else 0.0
 
             arrhState <- list(
-                k_acc = k_acc,
-                base_shelf = base_shelf,
-                shelf_acc = shelf_acc,
-                y0_val = y0_val,
-                arrhEa = ea_use,
-                arrhTempAcc = arrhTempAcc,
-                arrhRhAcc = arrhRhAcc,
-                arrhTempLong = arrhTempLong,
-                arrhRhLong = arrhRhLong,
-                arrhB = arrhB,
-                governingAttrName = governingRes$attrDef$name,
-                specType = specType,
-                trans = governingRes$attrDef$trans,
-                lsl_val = governingRes$attrDef$lsl,
-                usl_val = governingRes$attrDef$usl,
-                emp_pts = emp_pts
+                k_acc = k_acc, base_shelf = base_shelf, shelf_acc = shelf_acc, y0_val = y0_val,
+                arrhEa = ea_use, arrhTempAcc = arrhTempAcc, arrhRhAcc = arrhRhAcc,
+                arrhTempLong = arrhTempLong, arrhRhLong = arrhRhLong, arrhB = arrhB,
+                governingAttrName = governingRes$attrDef$name, specType = specType,
+                trans = governingRes$attrDef$trans, lsl_val = governingRes$attrDef$lsl,
+                usl_val = governingRes$attrDef$usl, emp_pts = emp$emp_pts
             )
             self$results$arrhPlot$setState(arrhState)
             self$results$arrhTrajPlot$setState(arrhState)
@@ -4599,6 +4520,9 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         .arrhPlot = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state) || is.null(state$arrhEa)) return(FALSE)
+
+            tc <- private$.themeColors(theme)
+            pal_cols <- private$.getPaletteColors(4L, theme, skip_neutral = TRUE)
 
             Ea <- state$arrhEa
             k_acc <- state$k_acc
@@ -4609,7 +4533,6 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             t_k_seq <- t_c_seq + 273.15
             inv_T   <- 1000 / t_k_seq
 
-            inv_T_acc <- 1000 / (T_acc + 273.15)
             ln_k_seq  <- log(k_acc) - (Ea * 1000 / R_gas) * (1 / t_k_seq - 1 / (T_acc + 273.15))
 
             df_line <- data.frame(InvT = inv_T, ln_k = ln_k_seq, TempC = t_c_seq)
@@ -4623,14 +4546,14 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     jmvcore::format(.("{temp}°C Long-term"), temp = T_long),
                     .("5°C Refrigerated")
                 ),
-                Color = c("#E74C3C", "#E67E22", "#2980B9", "#27AE60"),
+                Color = pal_cols[seq_len(4)],
                 stringsAsFactors = FALSE
             )
             key_pts$InvT <- 1000 / (key_pts$TempC + 273.15)
             key_pts$ln_k <- log(k_acc) - (Ea * 1000 / R_gas) * (1 / (key_pts$TempC + 273.15) - 1 / (T_acc + 273.15))
 
             p <- ggplot2::ggplot(df_line, ggplot2::aes(x = InvT, y = ln_k)) +
-                ggplot2::geom_line(color = "#1B365D", linewidth = 1.1)
+                ggplot2::geom_line(color = tc$fg, linewidth = 1.1)
 
             if (!is.null(state$emp_pts) && length(state$emp_pts$InvT) > 0) {
                 emp_df <- data.frame(
@@ -4641,7 +4564,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 p <- p + ggplot2::geom_point(
                     data = emp_df,
                     ggplot2::aes(x = InvT, y = ln_k),
-                    shape = 1, size = 6, stroke = 1.3, color = "#2C3E50"
+                    shape = 1, size = 6, stroke = 1.3, color = tc$fg
                 )
             }
 
@@ -4650,26 +4573,31 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 ggplot2::geom_text(
                     data = key_pts,
                     ggplot2::aes(x = InvT, y = ln_k, label = paste0(TempC, "°C")),
-                    vjust = -0.9, fontface = "bold", size = 3.5, color = "#2C3E50"
+                    vjust = -0.9, fontface = "bold", size = 3.5, color = tc$fg
                 ) +
                 ggplot2::scale_color_manual(values = stats::setNames(key_pts$Color, key_pts$Condition)) +
                 ggplot2::labs(
                     title = .("Arrhenius Degradation Kinetics Plot"),
                     subtitle = paste0(
-                        .("Activation Energy (Ea):"), " ", private$.formatNum(Ea, 2), " kJ/mol",
-                        "  |  ", jmvcore::format(.("Baseline rate ({temp}°C):"), temp = T_acc), " ", private$.formatNum(k_acc, 4), " / ", .("month")
+                        jmvcore::format(.("Activation Energy (Ea): {ea} kJ/mol"), ea = private$.formatNum(Ea, 2)),
+                        "  |  ",
+                        jmvcore::format(.("Baseline rate ({temp}°C): {rate} / month"), temp = T_acc, rate = private$.formatNum(k_acc, 4))
                     ),
-                    x = paste0("1000 / T (1/K)  [", .("Inverse Absolute Temperature"), "]"),
-                    y = paste0("ln(k)  [", .("Log Degradation Rate"), "]"),
+                    x = .("1000 / T (1/K)  [Inverse Absolute Temperature]"),
+                    y = .("ln(k)  [Log Degradation Rate]"),
                     color = ""
                 )
 
-            if (!is.null(ggtheme)) p <- p + ggtheme else p <- p + ggplot2::theme_bw(base_size = 12)
-            p <- p + ggplot2::theme(
-                plot.title = ggplot2::element_text(size = 13, hjust = 0.5),
-                plot.subtitle = ggplot2::element_text(size = 10.5, hjust = 0.5, margin = ggplot2::margin(b = 10)),
-                legend.position = "bottom",
-                panel.grid.minor = ggplot2::element_blank()
+            p <- private$.applyStabTheme(
+                p, ggtheme,
+                has_manual_scales = TRUE,
+                base_size = 12,
+                extra = ggplot2::theme(
+                    plot.title = ggplot2::element_text(size = 13, hjust = 0.5),
+                    plot.subtitle = ggplot2::element_text(size = 10.5, hjust = 0.5, margin = ggplot2::margin(b = 10)),
+                    legend.position = "bottom",
+                    panel.grid.minor = ggplot2::element_blank()
+                )
             )
 
             print(p)
@@ -4679,6 +4607,9 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         .arrhTrajPlot = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state) || is.null(state$arrhEa) || is.null(state$k_acc) || is.na(state$k_acc) || state$k_acc <= 0) return(FALSE)
+
+            tc <- private$.themeColors(theme)
+            pal_cols <- private$.getPaletteColors(4L, theme, skip_neutral = TRUE)
 
             Ea <- state$arrhEa
             k_acc <- state$k_acc
@@ -4696,10 +4627,10 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             T_long <- if (!is.null(state$arrhTempLong)) state$arrhTempLong else 25
             RH_long <- if (!is.null(state$arrhRhLong)) state$arrhRhLong else 60
             conds <- list(
-                list(label = jmvcore::format(.("{temp}°C / {rh}% RH (Accelerated)"), temp = T_acc, rh = RH_acc), temp = T_acc, rh = RH_acc, color = "#E74C3C"),
-                list(label = .("30°C / 65% RH (Intermediate)"), temp = 30, rh = 65, color = "#E67E22"),
-                list(label = jmvcore::format(.("{temp}°C / {rh}% RH (Long-term)"), temp = T_long, rh = RH_long), temp = T_long, rh = RH_long, color = "#2980B9"),
-                list(label = .("5°C Refrigerated"), temp = 5, rh = 0, color = "#27AE60")
+                list(label = jmvcore::format(.("{temp}°C / {rh}% RH (Accelerated)"), temp = T_acc, rh = RH_acc), temp = T_acc, rh = RH_acc, color = pal_cols[1]),
+                list(label = .("30°C / 65% RH (Intermediate)"), temp = 30, rh = 65, color = pal_cols[2]),
+                list(label = jmvcore::format(.("{temp}°C / {rh}% RH (Long-term)"), temp = T_long, rh = RH_long), temp = T_long, rh = RH_long, color = pal_cols[3]),
+                list(label = .("5°C Refrigerated"), temp = 5, rh = 0, color = pal_cols[4])
             )
 
             is_lower <- specType %in% c("lower", "both")
@@ -4741,40 +4672,45 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             cond_colors <- stats::setNames(sapply(conds, function(c) c$color), cond_labels)
             df_traj$Condition <- factor(df_traj$Condition, levels = cond_labels)
 
+            spec_line_col <- ggplot2::alpha(tc$fg, 0.7)
             p <- ggplot2::ggplot(df_traj, ggplot2::aes(x = Time, y = Concentration, color = Condition)) +
                 ggplot2::geom_line(linewidth = 1.1)
 
             if (is_lower && !is.null(lsl_val) && !is.na(lsl_val)) {
-                p <- p + ggplot2::geom_hline(yintercept = lsl_val, linetype = "dashed", color = "#C0392B", linewidth = 1)
+                p <- p + ggplot2::geom_hline(yintercept = lsl_val, linetype = "dashed", color = spec_line_col, linewidth = 1)
             }
             if (!is_lower && !is.null(usl_val) && !is.na(usl_val)) {
-                p <- p + ggplot2::geom_hline(yintercept = usl_val, linetype = "dashed", color = "#C0392B", linewidth = 1)
+                p <- p + ggplot2::geom_hline(yintercept = usl_val, linetype = "dashed", color = spec_line_col, linewidth = 1)
             }
 
             p <- p + ggplot2::labs(
                 title = .("Projected Degradation Trajectories Across Storage Temperatures"),
-                subtitle = paste0(
-                    .("Predicted via Arrhenius kinetics for attribute:"), " '", attrName, "'",
-                    "  |  Ea = ", private$.formatNum(Ea, 1), " kJ/mol"
+                subtitle = jmvcore::format(
+                    .("Predicted via Arrhenius kinetics for attribute: '{attr}'  |  Ea = {ea} kJ/mol"),
+                    attr = attrName,
+                    ea = private$.formatNum(Ea, 1)
                 ),
                 x = .("Storage Time (months)"),
                 y = jmvcore::format(.("{attr} (Response Level)"), attr = attrName),
                 color = ""
-            )
-
-            if (!is.null(ggtheme)) p <- p + ggtheme else p <- p + ggplot2::theme_bw(base_size = 12)
-            p <- p + ggplot2::scale_color_manual(
+            ) +
+            ggplot2::scale_color_manual(
                 name = "",
-                values = cond_colors,
-                guide = ggplot2::guide_legend(nrow = 2, byrow = TRUE)
-            )
-            p <- p + ggplot2::guides(color = ggplot2::guide_legend(nrow = 2, byrow = TRUE))
-            p <- p + ggplot2::theme(
-                plot.title = ggplot2::element_text(size = 13, hjust = 0.5),
-                plot.subtitle = ggplot2::element_text(size = 10.5, hjust = 0.5, margin = ggplot2::margin(b = 10)),
-                legend.position = "bottom",
-                legend.direction = "horizontal",
-                panel.grid.minor = ggplot2::element_blank()
+                values = cond_colors
+            ) +
+            ggplot2::guides(color = ggplot2::guide_legend(nrow = 2, byrow = TRUE))
+
+            p <- private$.applyStabTheme(
+                p, ggtheme,
+                has_manual_scales = TRUE,
+                base_size = 12,
+                extra = ggplot2::theme(
+                    plot.title = ggplot2::element_text(size = 13, hjust = 0.5),
+                    plot.subtitle = ggplot2::element_text(size = 10.5, hjust = 0.5, margin = ggplot2::margin(b = 10)),
+                    legend.position = "bottom",
+                    legend.direction = "horizontal",
+                    panel.grid.minor = ggplot2::element_blank()
+                )
             )
 
             print(p)

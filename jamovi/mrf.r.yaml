@@ -8,7 +8,7 @@ items:
     - name: infoTable
       title: Model Information & Accuracy
       type: Table
-      rows: 7
+      rows: 1
       clearWith:
           - dep
           - covs
@@ -24,12 +24,29 @@ items:
           - cv_folds
           - seed
       columns:
-          - name: metric
-            title: Metric
-            type: text
-          - name: value
-            title: Value
-            type: text
+          - name: ntree
+            title: Number of Trees
+            type: integer
+          - name: mtry
+            title: Variables per Split (mtry)
+            type: integer
+          - name: nodesize
+            title: Minimum Node Size
+            type: integer
+          - name: trainAcc
+            title: Training Accuracy (%)
+            type: number
+          - name: oobAcc
+            title: OOB Accuracy (%)
+            type: number
+          - name: valAcc
+            title: Hold-out Accuracy (%)
+            type: number
+            visible: (partition == 'holdout')
+          - name: cvAcc
+            title: K-Fold CV Accuracy (%)
+            type: number
+            visible: (partition == 'kfold')
 
     - name: importanceTable
       title: Variable Importance

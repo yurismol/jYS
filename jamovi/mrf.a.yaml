@@ -222,7 +222,7 @@ options:
           name:  Set2
         - title: Set3
           name:  Set3
-      default: Dark2
+      default: none
 
     - name: show_pdp
       title: Partial Dependence Plots (Top Predictors)

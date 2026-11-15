@@ -30,7 +30,7 @@ options:
       type: Variable
 
     - name: method
-      title: Outlier identifying method
+      title: Outlier identification method
       type: List
       options:
         - title: Classical Mahalanobis distance

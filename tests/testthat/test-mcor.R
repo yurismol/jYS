@@ -53,15 +53,25 @@ test_that("mCOR works", {
     expect_s3_class(res_hc, "mCORResults")
     expect_s3_class(res_hc$matrix, "Table")
 
-    # Test manual cluster validation rejects invalid boundaries
+    # Test manual cluster validation rejects invalid boundaries when manual clustering is active
     expect_error(
-        mCOR_fn(data = df, vars = c("x1", "x2", "x3", "x4"), group = NULL, selgroup = NULL, clustMan = "3,2"),
+        mCOR_fn(data = df, vars = c("x1", "x2", "x3", "x4"), group = NULL, selgroup = NULL, plots = TRUE, clustMan = "3,2"),
         "strictly increasing"
     )
     expect_error(
-        mCOR_fn(data = df, vars = c("x1", "x2", "x3", "x4"), group = NULL, selgroup = NULL, clustMan = "2,a"),
+        mCOR_fn(data = df, vars = c("x1", "x2", "x3", "x4"), group = NULL, selgroup = NULL, plots = TRUE, clustMan = "2,a"),
         "strictly increasing"
     )
+    expect_error(
+        mCOR_fn(data = df, vars = c("x1", "x2", "x3", "x4"), group = NULL, selgroup = NULL, plots = TRUE, clustMan = "2.5"),
+        "strictly increasing"
+    )
+
+    # Stale invalid clustMan does not reject when plots = FALSE or hclust = TRUE
+    res_inactive_man1 <- mCOR_fn(data = df, vars = c("x1", "x2", "x3", "x4"), group = NULL, selgroup = NULL, plots = FALSE, clustMan = "3,2")
+    expect_s3_class(res_inactive_man1, "mCORResults")
+    res_inactive_man2 <- mCOR_fn(data = df, vars = c("x1", "x2", "x3", "x4"), group = NULL, selgroup = NULL, plots = TRUE, hclust = TRUE, clustMan = "3,2")
+    expect_s3_class(res_inactive_man2, "mCORResults")
 
     # Test manual clusters with plotOrder reordering
     res_ord <- mCOR_fn(
@@ -76,4 +86,29 @@ test_that("mCOR works", {
     )
     expect_s3_class(res_ord, "mCORResults")
     expect_true(length(res_ord$rplots$itemKeys) >= 1)
+
+    # Constant variable with plotOrder = "AOE" does not crash when plots = FALSE or plots = TRUE
+    df_const <- df
+    df_const$x4 <- 1
+    res_const_noplot <- mCOR_fn(
+        data = df_const,
+        vars = c("x1", "x2", "x3", "x4"),
+        group = NULL,
+        selgroup = NULL,
+        plotOrder = "AOE",
+        plots = FALSE
+    )
+    expect_s3_class(res_const_noplot, "mCORResults")
+    expect_false("corOrderNaWarn" %in% res_const_noplot$itemNames)
+
+    res_const_plot <- mCOR_fn(
+        data = df_const,
+        vars = c("x1", "x2", "x3", "x4"),
+        group = NULL,
+        selgroup = NULL,
+        plotOrder = "AOE",
+        plots = TRUE
+    )
+    expect_s3_class(res_const_plot, "mCORResults")
+    expect_true("corOrderNaWarn" %in% res_const_plot$itemNames)
 })

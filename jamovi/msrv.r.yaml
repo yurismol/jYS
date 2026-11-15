@@ -5,13 +5,13 @@ jrs:   '1.1'
 
 items:
   - name: kmSection
-    title: Kaplan–Meier Survival Analysis
+    title: Kaplan-Meier Survival Analysis
     type: Group
     visible: (showKm)
     refs: [jys, survival, kaplan1958]
     items:
       - name: kmSummaryTable
-        title: Kaplan–Meier Survival Summary
+        title: Kaplan-Meier Survival Summary
         type: Table
         visible: (showKm)
         clearWith:
@@ -42,7 +42,7 @@ items:
             type: number
 
       - name: kmRiskTable
-        title: Kaplan–Meier Risk Table
+        title: Kaplan-Meier Risk Table
         type: Table
         visible: (showKm && kmTable)
         clearWith:
@@ -68,7 +68,7 @@ items:
             type: integer
 
       - name: kmPlot
-        title: Kaplan–Meier Curve
+        title: Kaplan-Meier Curve
         type: Image
         width: 600
         height: 450
@@ -115,7 +115,7 @@ items:
     title: Cox Proportional Hazards Regression
     type: Group
     visible: (showCox && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group)) || showTimeDepEffects))
-    refs: [survival, cox1972, harrell2015, therneau2000, firth1993, coxphf]
+    refs: [survival, cox1972, harrell2015, therneau2000]
     items:
       - name: coxFitTable
         title: Cox Model Fit Statistics
@@ -407,7 +407,7 @@ items:
             type: number
 
       - name: cifPlot
-        title: Cumulative Incidence Curves (Aalen–Johansen)
+        title: Cumulative Incidence Curves (Aalen-Johansen)
         type: Image
         width: 600
         height: 450
@@ -455,7 +455,7 @@ items:
             format: zto,pvalue
 
       - name: fineGrayTable
-        title: Fine–Gray Subdistribution Hazard Regression
+        title: Fine-Gray Subdistribution Hazard Regression
         type: Table
         visible: (showCompRisks && showFineGray && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))
         refs: [survival, finegray1999]

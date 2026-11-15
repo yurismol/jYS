@@ -194,7 +194,98 @@ test_that("mRF Step 6: OOB does not mix in-sample values when cases are never OO
     risk_tbl <- res$riskTable
     expect_true("oob_na_note" %in% names(risk_tbl$notes))
     expect_match(risk_tbl$notes[["oob_na_note"]]$note, "never out-of-bag")
+    risk_df <- risk_tbl$asDF
+    # Total events must equal sum of risk category events (excluding never-OOB rows)
+    expect_equal(sum(risk_df$events[1:3]), risk_df$events[4])
     misc_tbl <- res$misclassifiedTable
     expect_true("oob_na_note" %in% names(misc_tbl$notes))
     expect_match(misc_tbl$notes[["oob_na_note"]]$note, "never out-of-bag")
 })
+
+
+test_that("mRF holdout and kfold downstream tables evaluate out-of-sample probabilities", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    if (!exists(".renderClassifierRocPlot", mode = "function")) {
+        r_roc <- list.files(c("R", "../../R", "../R"), pattern = "^classifier_roc\\.R$", full.names = TRUE)
+        if (length(r_roc) > 0) source(r_roc[1])
+    }
+    r_files <- list.files(c("R", "../../R", "../R"), pattern = "^mrf\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+    mRF_fn <- mRF
+
+    set.seed(123)
+    n <- 80
+    x1 <- rnorm(n)
+    x2 <- rnorm(n)
+    y <- factor(ifelse(x1 + x2 > 0, "Case", "Control"), levels = c("Control", "Case"))
+    df <- data.frame(y = y, x1 = x1, x2 = x2)
+
+    res_ho <- mRF_fn(
+        data = df, dep = "y", covs = c("x1", "x2"), factors = NULL,
+        partition = "holdout", val_split = 25, ntree = 50,
+        show_misclassified = TRUE, show_risk = TRUE, seed = 42
+    )
+    risk_ho <- res_ho$riskTable$asDF
+    # Total N in riskTable must match the 25% holdout test subset (~20), not all 80 training rows
+    expect_equal(risk_ho$total[4], round(n * 0.25))
+    expect_true("eval_scope_note" %in% names(res_ho$riskTable$notes))
+    expect_true("eval_scope_note" %in% names(res_ho$misclassifiedTable$notes))
+
+    res_kf <- mRF_fn(
+        data = df, dep = "y", covs = c("x1", "x2"), factors = NULL,
+        partition = "kfold", cv_folds = 4, ntree = 50,
+        show_misclassified = TRUE, show_risk = TRUE, seed = 42
+    )
+    risk_kf <- res_kf$riskTable$asDF
+    expect_equal(risk_kf$total[4], n)
+    expect_true("eval_scope_note" %in% names(res_kf$riskTable$notes))
+})
+
+test_that("mRF infoTable stores typed integer and numeric columns in one row", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    if (!exists(".renderClassifierRocPlot", mode = "function")) {
+        r_roc <- list.files(c("R", "../../R", "../R"), pattern = "^classifier_roc\\.R$", full.names = TRUE)
+        if (length(r_roc) > 0) source(r_roc[1])
+    }
+    r_files <- list.files(c("R", "../../R", "../R"), pattern = "^mrf\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+    mRF_fn <- mRF
+
+    set.seed(42)
+    n <- 80
+    x1 <- rnorm(n)
+    x2 <- rnorm(n)
+    df <- data.frame(
+        y = factor(ifelse(x1 + x2 > 0, "Case", "Control"), levels = c("Control", "Case")),
+        x1 = x1,
+        x2 = x2
+    )
+
+    res_ho <- mRF_fn(
+        data = df, dep = "y", covs = c("x1", "x2"), factors = NULL,
+        partition = "holdout", val_split = 25, ntree = 30,
+        mtry_method = "manual", mtry_val = 2, nodesize = 3, seed = 42
+    )
+    info_ho <- res_ho$infoTable$asDF
+    expect_equal(nrow(info_ho), 1L)
+    expect_true(is.integer(info_ho$ntree) && info_ho$ntree[1] == 30L)
+    expect_true(is.integer(info_ho$mtry) && info_ho$mtry[1] == 2L)
+    expect_true(is.integer(info_ho$nodesize) && info_ho$nodesize[1] == 3L)
+    expect_true(is.numeric(info_ho$trainAcc) && is.finite(info_ho$trainAcc[1]))
+    expect_true(is.numeric(info_ho$oobAcc) && is.finite(info_ho$oobAcc[1]))
+    expect_true(is.numeric(info_ho$valAcc) && is.finite(info_ho$valAcc[1]))
+    expect_false("cvAcc" %in% names(info_ho))
+    expect_identical(res_ho$infoTable$getColumn("cvAcc")$type, "number")
+
+    res_kf <- mRF_fn(
+        data = df, dep = "y", covs = c("x1", "x2"), factors = NULL,
+        partition = "kfold", cv_folds = 3, ntree = 30,
+        mtry_method = "auto", nodesize = 1, seed = 42
+    )
+    info_kf <- res_kf$infoTable$asDF
+    expect_equal(nrow(info_kf), 1L)
+    expect_true(is.numeric(info_kf$cvAcc) && is.finite(info_kf$cvAcc[1]))
+    expect_false("valAcc" %in% names(info_kf))
+    expect_identical(res_kf$infoTable$getColumn("valAcc")$type, "number")
+})
+

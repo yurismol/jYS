@@ -39,7 +39,7 @@ options:
       default: false
 
     - name: outlcheck
-      title: Outliers identifying method
+      title: Outlier identification method
       type: List
       options:
         - title: IQR Tukey's fences

@@ -32,7 +32,7 @@ mRFOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             roc_x = "1spec",
             roc_unit = "percent",
             multiclass_roc_type = "combined",
-            palBrewer = "Dark2",
+            palBrewer = "none",
             show_pdp = FALSE,
             pdp_n_vars = 4,
             seed = 42, ...) {
@@ -205,7 +205,7 @@ mRFOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "Set1",
                     "Set2",
                     "Set3"),
-                default="Dark2")
+                default="none")
             private$..show_pdp <- jmvcore::OptionBool$new(
                 "show_pdp",
                 show_pdp,
@@ -359,7 +359,7 @@ mRFResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 options=options,
                 name="infoTable",
                 title="Model Information & Accuracy",
-                rows=7,
+                rows=1,
                 clearWith=list(
                     "dep",
                     "covs",
@@ -376,13 +376,35 @@ mRFResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "seed"),
                 columns=list(
                     list(
-                        `name`="metric", 
-                        `title`="Metric", 
-                        `type`="text"),
+                        `name`="ntree", 
+                        `title`="Number of Trees", 
+                        `type`="integer"),
                     list(
-                        `name`="value", 
-                        `title`="Value", 
-                        `type`="text"))))
+                        `name`="mtry", 
+                        `title`="Variables per Split (mtry)", 
+                        `type`="integer"),
+                    list(
+                        `name`="nodesize", 
+                        `title`="Minimum Node Size", 
+                        `type`="integer"),
+                    list(
+                        `name`="trainAcc", 
+                        `title`="Training Accuracy (%)", 
+                        `type`="number"),
+                    list(
+                        `name`="oobAcc", 
+                        `title`="OOB Accuracy (%)", 
+                        `type`="number"),
+                    list(
+                        `name`="valAcc", 
+                        `title`="Hold-out Accuracy (%)", 
+                        `type`="number", 
+                        `visible`="(partition == 'holdout')"),
+                    list(
+                        `name`="cvAcc", 
+                        `title`="K-Fold CV Accuracy (%)", 
+                        `type`="number", 
+                        `visible`="(partition == 'kfold')"))))
             self$add(jmvcore::Table$new(
                 options=options,
                 name="importanceTable",
@@ -882,7 +904,7 @@ mRF <- function(
     roc_x = "1spec",
     roc_unit = "percent",
     multiclass_roc_type = "combined",
-    palBrewer = "Dark2",
+    palBrewer = "none",
     show_pdp = FALSE,
     pdp_n_vars = 4,
     seed = 42) {

@@ -48,7 +48,7 @@ options:
           name: auto
         - title: Parametric (Mean ± SD)
           name: param
-        - title: Non-parametric (Median [IQR])
+        - title: Non-parametric (Median [Q1; Q3])
           name: nonparam
       default: auto
 
@@ -82,6 +82,16 @@ options:
         - title: Fisher's exact test
           name: fisher
       default: auto
+
+    - name: ordTest
+      title: Ordered factors test
+      type: List
+      options:
+        - title: Treat as nominal (Chi-square / Fisher's exact)
+          name: nominal
+        - title: Ordinal test (Linear-by-Linear trend / Kruskal-Wallis)
+          name: trend
+      default: nominal
 
     - name: statFormatCont
       title: Continuous statistics format
@@ -163,9 +173,9 @@ options:
           name: holm
         - title: Bonferroni
           name: bonferroni
-        - title: Benjamini–Hochberg (FDR)
+        - title: Benjamini-Hochberg (FDR)
           name: BH
-        - title: Benjamini–Yekutieli
+        - title: Benjamini-Yekutieli
           name: BY
       default: none
 
@@ -173,35 +183,6 @@ options:
       title: Standardized Mean Difference (SMD)
       type: Bool
       default: false
-
-    - name: decMark
-      title: Decimal mark
-      type: List
-      options:
-        - title: Auto (Follow jamovi settings)
-          name: auto
-        - title: Period / Dot (.)
-          name: dot
-        - title: Comma (,)
-          name: comma
-      default: auto
-      hidden: true
-
-    - name: digits
-      title: Decimal digits
-      type: Integer
-      min: -1
-      max: 5
-      default: -1
-      hidden: true
-
-    - name: pDigits
-      title: p-value decimal digits
-      type: Integer
-      min: -1
-      max: 5
-      default: -1
-      hidden: true
 
     - name: showNormAudit
       title: Distribution & normality audit table
@@ -221,11 +202,11 @@ options:
           name: holm
         - title: Bonferroni
           name: bonferroni
-        - title: Dwass–Steel–Critchlow–Fligner (DSCF) / Games–Howell
+        - title: Dwass-Steel-Critchlow-Fligner (DSCF) / Games-Howell
           name: dscf
         - title: Tukey HSD / Dunn
           name: tukey_dunn
-        - title: Benjamini–Hochberg (FDR)
+        - title: Benjamini-Hochberg (FDR)
           name: fdr
       default: holm
 
@@ -254,10 +235,22 @@ options:
       title: Categorical plot type
       type: List
       options:
-        - title: Bar chart (Counts)
+        - title: Bar chart (Counts – Grouped)
           name: bar
-        - title: Bar chart (100% Stacked percent)
+        - title: Bar chart (% – Grouped)
+          name: bar_grouped_pct
+        - title: Bar chart (Counts – Stacked)
+          name: bar_stacked
+        - title: Bar chart (100% Stacked %)
           name: bar_pct
+        - title: Cleveland lollipop (%)
+          name: lollipop
+        - title: Mosaic plot (Proportional area)
+          name: mosaic
+        - title: Donut chart (Faceted %)
+          name: donut
+        - title: Contingency balloon (Pearson residuals)
+          name: balloon
       default: bar
 
     - name: plotType
@@ -276,10 +269,22 @@ options:
           name: mean_ci
         - title: Density plot
           name: density
-        - title: Bar chart (Counts)
+        - title: Bar chart (Counts – Grouped)
           name: bar
-        - title: Bar chart (100% Stacked percent)
+        - title: Bar chart (% – Grouped)
+          name: bar_grouped_pct
+        - title: Bar chart (Counts – Stacked)
+          name: bar_stacked
+        - title: Bar chart (100% Stacked %)
           name: bar_pct
+        - title: Cleveland lollipop (%)
+          name: lollipop
+        - title: Mosaic plot (Proportional area)
+          name: mosaic
+        - title: Donut chart (Faceted %)
+          name: donut
+        - title: Contingency balloon (Pearson residuals)
+          name: balloon
       default: auto
       hidden: true
 
@@ -304,6 +309,11 @@ options:
       title: Significance annotations (brackets and p-values)
       type: Bool
       default: false
+
+    - name: plotCatLabels
+      title: Value labels on categorical plots
+      type: Bool
+      default: true
 
     - name: plotVars
       title: Variables to plot (programmatic R argument)

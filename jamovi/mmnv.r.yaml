@@ -124,11 +124,11 @@ items:
             type: number
             format: zto,pvalue
           - name: gg
-            title: Greenhouse–Geisser ε
+            title: Greenhouse-Geisser ε
             type: number
             format: zto
           - name: hf
-            title: Huynh–Feldt ε
+            title: Huynh-Feldt ε
             type: number
             format: zto
           - name: lower

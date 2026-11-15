@@ -532,7 +532,7 @@ test_that("mSRV compact plot states and clustered competing risks work correctly
     fg_table <- res$compRisksSection$fineGrayTable
     expect_true(fg_table$rowCount >= 2)
     expect_true("cluster_note" %in% names(fg_table$notes))
-    expect_match(fg_table$notes[["cluster_note"]]$note, "Huber–White")
+    expect_match(fg_table$notes[["cluster_note"]]$note, "Huber-White")
 })
 
 
@@ -570,6 +570,26 @@ test_that("mSRV Step 4: Fine-Gray intervals without ID and G-computation earlies
     fg_tbl <- res_fg$compRisksSection$fineGrayTable
     expect_true("cluster_note" %in% names(fg_tbl$notes))
     expect_match(fg_tbl$notes[["cluster_note"]]$note, "per interval")
+    expect_true("fgEntryNoIdWarn" %in% res_fg$itemNames)
+
+    # Confirm no fgEntryNoIdWarn when subjectId IS provided with tstart
+    df_fg_cp_id <- df_fg_cp
+    df_fg_cp_id$pid <- c(1, 1, 2, 2, 3, 3, 4, 4)
+    res_fg_id <- mSRV_fn(
+        data = df_fg_cp_id,
+        elapsed = "time",
+        tstart = "tstart",
+        subjectId = "pid",
+        status = "status",
+        statusEvent = "1",
+        compEvent = "1",
+        compCensor = "0",
+        group = "grp",
+        covariates = "x",
+        showCompRisks = TRUE,
+        showFineGray = TRUE
+    )
+    expect_false("fgEntryNoIdWarn" %in% res_fg_id$itemNames)
 
     # 2. G-computation with tstart and NO subjectId: weight_note added
     df_gcomp <- data.frame(
@@ -593,4 +613,34 @@ test_that("mSRV Step 4: Fine-Gray intervals without ID and G-computation earlies
     adj_tbl <- res_gcomp$adjSection$adjSummaryTable
     expect_true("weight_note" %in% names(adj_tbl$notes))
     expect_match(adj_tbl$notes[["weight_note"]]$note, "weighted as independent observations")
+})
+
+test_that("mSRV Direction 4.6: Cox Firth citations are strictly conditional on coxFirth", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    if (!exists("mSRV", mode = "function")) {
+        r_files <- list.files(c("R", "../../R", "../R"), pattern = "^msrv\\.[hb]\\.R$", full.names = TRUE)
+        for (rf in sort(r_files)) source(rf)
+    }
+    mSRV_fn <- if (exists("mSRV", mode = "function")) mSRV else jYS::mSRV
+
+    set.seed(123)
+    n <- 40
+    df <- data.frame(
+        time = rexp(n, rate = 0.1),
+        status = sample(c(0, 1), n, replace = TRUE, prob = c(0.4, 0.6)),
+        grp = factor(rep(c("Ctrl", "Trt"), each = n / 2)),
+        x1 = rnorm(n)
+    )
+
+    res_std <- mSRV_fn(data = df, elapsed = "time", status = "status", statusEvent = "1",
+                       group = "grp", covariates = "x1", showCox = TRUE, coxFirth = FALSE, showKm = FALSE)
+    refs_std <- res_std$getRefs(recurse = TRUE)
+    expect_false("firth1993" %in% refs_std)
+    expect_false("coxphf" %in% refs_std)
+
+    res_firth <- mSRV_fn(data = df, elapsed = "time", status = "status", statusEvent = "1",
+                         group = "grp", covariates = "x1", showCox = TRUE, coxFirth = TRUE, showKm = FALSE)
+    refs_firth <- res_firth$getRefs(recurse = TRUE)
+    expect_true("firth1993" %in% refs_firth)
+    expect_true("coxphf" %in% refs_firth)
 })

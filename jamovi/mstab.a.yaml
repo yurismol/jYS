@@ -81,7 +81,7 @@ options:
       default: 0.25
 
     - name: alphaFactor
-      title: Significance Level for Factors (alpha, default 0.05)
+      title: Significance Level for Factors (α)
       type: Number
       min: 0.001
       max: 0.25
@@ -289,7 +289,7 @@ options:
       default: true
 
     - name: showMultiShelfPlot
-      title: Multi-Attribute Shelf Life Comparison & Horizon Plot
+      title: Multi-Attribute Shelf-Life Plot
       type: Bool
       default: true
 
@@ -314,7 +314,7 @@ options:
       default: worst
 
     - name: showArrh
-      title: Arrhenius Accelerated Stability Kinetics Recalculation
+      title: Arrhenius Kinetic Extrapolation
       type: Bool
       default: false
 
@@ -372,14 +372,14 @@ options:
       default: 60.0
 
     - name: arrhB
-      title: Moisture Sensitivity Factor B (% RH^-1)
+      title: Moisture Sensitivity Factor B (% RH⁻¹)
       type: Number
       min: 0.0
       max: 0.5
       default: 0.0
 
     - name: showArrhSens
-      title: Activation Energy (Ea) Sensitivity Analysis Table
+      title: Activation Energy (Ea) Sensitivity Table
       type: Bool
       default: true
 
@@ -389,7 +389,7 @@ options:
       default: true
 
     - name: showArrhTrajPlot
-      title: Projected Degradation Trajectories Across Temperatures Plot
+      title: Projected Degradation Trajectories Plot
       type: Bool
       default: true
 
@@ -456,19 +456,19 @@ options:
       default: false
 
     - name: studyDuration
-      title: Long-term Study Duration (0 - auto)
+      title: Long-term Duration (months, 0 = auto)
       type: Number
       min: 0
       default: 0
 
     - name: proposedShelfLife
-      title: Proposed / Target Shelf Life (months, 0 = auto)
+      title: Target Shelf Life (months, 0 = auto)
       type: Number
       min: 0
       default: 0
 
     - name: showRegTable
-      title: ICH Q1E Regulatory Extrapolation & Decision Tree Summary
+      title: ICH Q1E Extrapolation Summary Table
       type: Bool
       default: true
 
@@ -483,7 +483,7 @@ options:
       default: true
 
     - name: showComboShelfTable
-      title: Factor Combinations Shelf Life Summary Table
+      title: Factor-Combination Shelf-Life Table
       type: Bool
       default: true
 
@@ -518,7 +518,7 @@ options:
       default: false
 
     - name: showBatchPlots
-      title: Individual Batch Shelf Life Plots (Standalone)
+      title: Individual Batch Shelf-Life Plots
       type: Bool
       default: false
 

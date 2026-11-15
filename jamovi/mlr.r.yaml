@@ -2,13 +2,13 @@
 name:  mLR
 title: Logistic Regression
 jrs:   '1.1'
-refs: [jys, roc, glmnet, firth1993, logistf]
+refs: [jys, roc, glmnet]
 
 items:
     - name: infoTable
       title: Model Fit & Predictive Performance
       type: Table
-      rows: 7
+      rows: 1
       clearWith:
           - dep
           - covs
@@ -24,12 +24,29 @@ items:
           - group
           - selgroup
       columns:
-          - name: metric
-            title: Metric
+          - name: selection
+            title: Selection
             type: text
-          - name: value
-            title: Value
+          - name: validation
+            title: Validation
             type: text
+          - name: trainAcc
+            title: Train Acc (%)
+            type: number
+          - name: valAcc
+            title: Hold-out Acc (%)
+            type: number
+            visible: (partition == 'holdout')
+          - name: cvAcc
+            title: CV Acc (%)
+            type: number
+            visible: (partition != 'holdout')
+          - name: trainAuc
+            title: Train AUC
+            type: number
+          - name: valAuc
+            title: Val / CV AUC
+            type: number
 
     - name: coeffTable
       title: Model Coefficients (Post-Selection / Refitted Model)
@@ -164,26 +181,6 @@ items:
           width:  500
           height: 500
           renderFun: .rocPlot
-          clearWith:
-              - dep
-              - covs
-              - factors
-              - method
-              - firth
-              - elastic_alpha
-              - lasso_penalty
-              - partition
-              - val_split
-              - cv_folds
-              - cv_repeats
-              - roc_x
-              - roc_unit
-              - palBrewer
-              - group
-              - selgroup
-              - show_roc_cut
-              - show_roc_table
-              - multiclass_roc_type
       clearWith:
           - dep
           - covs

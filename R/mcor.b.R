@@ -132,95 +132,111 @@ mCORClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
      },
 
      .run = function() {
-        matrix <- self$results$matrix
-        vars   <- self$options$vars
-        nVars  <- length(vars)
-        hyp    <- self$options$hyp
+        vars <- self$options$vars
+        nVars <- length(vars)
 
-        if (self$options$clustMan > "" && nVars > 2) {
+        ctx <- private$.prepareCorContext(vars, nVars)
+        cor_mats <- private$.populateCorrelationMatrix(ctx)
+
+        if (nVars > 1) {
+            cor <- private$.populateCorrelationPlots(cor_mats, ctx$vars, ctx$subs)
+            if (self$options$glasso) {
+                private$.runNetworkAnalysis(ctx$dat, ctx$vars, ctx$subs, cor_mats$corr)
+            }
+        }
+     },
+
+     .prepareCorContext = function(vars, nVars) {
+        hyp <- self$options$hyp
+        if (isTRUE(self$options$plots) && !isTRUE(self$options$hclust) && self$options$clustMan > "" && nVars > 2) {
             vec_str <- trimws(strsplit(self$options$clustMan, ",")[[1]])
             vec_man <- suppressWarnings(as.numeric(vec_str))
-            if (length(vec_man) == 0 || any(is.na(vec_man)) || any(vec_man <= 1) || any(vec_man >= nVars) || is.unsorted(vec_man, strictly = TRUE)) {
+            if (length(vec_man) == 0 || any(is.na(vec_man)) || any(vec_man %% 1 != 0) || any(vec_man <= 1) || any(vec_man >= nVars) || is.unsorted(vec_man, strictly = TRUE)) {
                 jmvcore::reject(.("Manual cluster boundaries must be strictly increasing integers between 2 and N - 1 (comma-separated)."), code='')
             }
         }
 
-        corr   <- matrix(, nrow=nVars, ncol=nVars); corr[1, 1] <- 1
+        corr <- matrix(, nrow=nVars, ncol=nVars); corr[1, 1] <- 1
         colnames(corr) <- vars; rownames(corr) <- vars
-        corp   <- matrix(, nrow=nVars, ncol=nVars); corp[1, 1] <- 0
+        corp <- matrix(, nrow=nVars, ncol=nVars); corp[1, 1] <- 0
         colnames(corp) <- vars; rownames(corp) <- vars
-        if (hyp=='pos') hyp <- 'greater'
-        else if (hyp=='neg') hyp <- 'less'
+        if (hyp == 'pos') hyp <- 'greater'
+        else if (hyp == 'neg') hyp <- 'less'
         else hyp <- 'two.sided'
         dat <- self$data
 
-	# data subset
-	subs <- ""
-	if (!is.null(self$options$group) && !is.null(self$options$selgroup) && self$options$selgroup != "") {
-	   subs <- paste(self$options$group, " == \"", self$options$selgroup,"\"", sep="")
-           notice <- jmvcore::Notice$new(self$options, name='.filter',
-               type=jmvcore::NoticeType$INFO,
-               content=jmvcore::format(.("Dataset restricted to group: {g}"), g=subs))
-           self$results$insert(1, notice)
-           dat <- dat[dat[[self$options$group]] == self$options$selgroup, , drop=FALSE]
+        # data subset
+        subs <- ""
+        if (!is.null(self$options$group) && !is.null(self$options$selgroup) && self$options$selgroup != "") {
+            subs <- paste(self$options$group, " == \"", self$options$selgroup, "\"", sep="")
+            notice <- jmvcore::Notice$new(self$options, name='.filter',
+                type=jmvcore::NoticeType$INFO,
+                content=jmvcore::format(.("Dataset restricted to group: {g}"), g=subs))
+            self$results$insert(1, notice)
+            dat <- dat[dat[[self$options$group]] == self$options$selgroup, , drop=FALSE]
         }
 
-        if (self$options$adjust!='none' && nVars>1) {
+        list(vars = vars, nVars = nVars, hyp = hyp, dat = dat, subs = subs, corr = corr, corp = corp)
+     },
+
+     .adjustMatrixUpperLowerP = function(p_mat, method) {
+        pp <- p_mat[lower.tri(p_mat, diag=FALSE)]
+        pp <- p.adjust(pp, method)
+        p_mat[lower.tri(p_mat, diag=FALSE)] <- pp
+
+        pp <- p_mat[upper.tri(p_mat, diag=FALSE)]
+        pp <- p.adjust(pp, method)
+        p_mat[upper.tri(p_mat, diag=FALSE)] <- pp
+        p_mat
+     },
+
+     .populateCorrelationMatrix = function(ctx) {
+        matrix <- self$results$matrix
+        vars <- ctx$vars
+        nVars <- ctx$nVars
+        hyp <- ctx$hyp
+        dat <- ctx$dat
+        corr <- ctx$corr
+        corp <- ctx$corp
+
+        if (self$options$adjust != 'none' && nVars > 1) {
             for (i in 1:nVars) {
-              rowVarName <- vars[[i]]
-              rowVar <- jmvcore::toNumeric(dat[[rowVarName]])
-              for (j in 1:nVars) {
-                colVarName <- vars[[j]]
-                colVar <- jmvcore::toNumeric(dat[[colVarName]])
-                if (is.factor(rowVar) || is.factor(colVar)) mtord <- TRUE
-                else mtord <- FALSE
-                result <- private$.test(rowVar, colVar, hyp, mtord)
-                corr[i, j] <- corr[j, i] <- result$r
-                corp[i, j] <- corp[j, i] <- result$p
-              }
+                rowVarName <- vars[[i]]
+                rowVar <- jmvcore::toNumeric(dat[[rowVarName]])
+                for (j in 1:nVars) {
+                    colVarName <- vars[[j]]
+                    colVar <- jmvcore::toNumeric(dat[[colVarName]])
+                    mtord <- is.factor(rowVar) || is.factor(colVar)
+                    result <- private$.test(rowVar, colVar, hyp, mtord)
+                    corr[i, j] <- corr[j, i] <- result$r
+                    corp[i, j] <- corp[j, i] <- result$p
+                }
             }
-            #if (self$options$hclust) {
-            #  hc  <- hclust(dist(corr, method="euclidean"),
-            #                method=self$options$clustMet)
-            #  vars <- vars[hc$order]
-            #}
-            pp <- corp[lower.tri(corp, diag=FALSE)]
-            pp <- p.adjust(pp, self$options$adjust)
-            corp[lower.tri(corp, diag=FALSE)] <- pp
-
-            pp <- corp[upper.tri(corp, diag=FALSE)]
-            pp <- p.adjust(pp, self$options$adjust)
-            corp[upper.tri(corp, diag=FALSE)] <- pp
-            #self$results$pre$setContent(corp)
+            corp <- private$.adjustMatrixUpperLowerP(corp, self$options$adjust)
         }
 
-        if (nVars>1) {
+        if (nVars > 1) {
             for (i in 2:nVars) {
                 rowVarName <- vars[[i]]
                 rowVar <- jmvcore::toNumeric(dat[[rowVarName]])
-                ciw <- self$options$ciWidth / 100
-                for (j in seq_len(i-1)) {
+                for (j in seq_len(i - 1)) {
                     values <- list()
                     colVarName <- vars[[j]]
                     colVar <- jmvcore::toNumeric(dat[[colVarName]])
 
-                    if (is.factor(rowVar) || is.factor(colVar)) mtord <- TRUE
-                    else mtord <- FALSE
-
+                    mtord <- is.factor(rowVar) || is.factor(colVar)
                     result <- private$.test(rowVar, colVar, hyp, mtord)
 
                     corr[i, j] <- result$r; corr[j, i] <- result$r; corr[i, i] <- 1
-                    if (self$options$adjust=='none') {
-                      #self$results$pre$setContent(paste(result))
-                      corp[i, j] <- result$p;
-                      corp[j, i] <- result$p;
-                      corp[i, i] <- 0
+                    if (self$options$adjust == 'none') {
+                        corp[i, j] <- result$p
+                        corp[j, i] <- result$p
+                        corp[i, i] <- 0
                     }
 
                     values[[paste0(colVarName, '[r]')]]   <- result$r
                     values[[paste0(colVarName, '[cil]')]] <- result$cil
                     values[[paste0(colVarName, '[ciu]')]] <- result$ciu
-                    #values[[paste0(colVarName, '[p]')]]   <- result$p
                     values[[paste0(colVarName, '[p]')]]   <- corp[i, j]
                     n <- sum(!(is.na(colVar) | is.na(rowVar)))
                     values[[paste0(colVarName, '[n]')]]   <- n
@@ -229,12 +245,9 @@ mCORClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
                     if (mtord)
                         matrix$addFootnote(rowNo=i, paste0(colVarName, '[r]'), .('Pearson correlation cannot be calculated for non-numeric values'))
-                    flag <- self$options$get('flag')
-                    if (flag) {
+                    if (self$options$get('flag')) {
                         p_val <- corp[i, j]
-                        if (mtord)
-                            {}  # do nothing
-                        else if (!is.na(p_val)) {
+                        if (!mtord && !is.na(p_val)) {
                             if (p_val < .001)
                                 matrix$addSymbol(rowNo=i, paste0(colVarName, '[r]'), '***')
                             else if (p_val < .01)
@@ -243,448 +256,431 @@ mCORClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                                 matrix$addSymbol(rowNo=i, paste0(colVarName, '[r]'), '*')
                         }
                     }
-               }
+                }
             }
-            cor   <- NULL
-            cor$r <- corr
-            cor$p <- corp
-            cor$s <- subs
-            image <- self$results$treeplot
-            if (self$options$hclust && nVars>2) {
-              if (any(is.na(cor$r))) {
-                  jmvcore::reject(.("Hierarchical clustering cannot be computed because the correlation matrix contains missing (NA/NaN) values."), code='')
-              }
-              hc <- hclust(dist(cor$r, method="euclidean"), method=self$options$clustMet)
-              cor$hc <- hc
-              cor$r <- cor$r[hc$order, hc$order]
-              cor$p <- cor$p[hc$order, hc$order]
-              image$setState(cor)
+        }
+
+        list(corr = corr, corp = corp)
+     },
+
+     .populateCorrelationPlots = function(cor_mats, vars, subs) {
+        nVars <- length(vars)
+        cor <- list(r = cor_mats$corr, p = cor_mats$corp, s = subs)
+
+        image <- self$results$treeplot
+        if (self$options$hclust && nVars > 2) {
+            if (any(is.na(cor$r))) {
+                jmvcore::reject(.("Hierarchical clustering cannot be computed because the correlation matrix contains missing (NA/NaN) values."), code='')
+            }
+            hc <- hclust(dist(cor$r, method="euclidean"), method=self$options$clustMet)
+            cor$hc <- hc
+            cor$r <- cor$r[hc$order, hc$order]
+            cor$p <- cor$p[hc$order, hc$order]
+            image$setState(cor)
+        } else {
+            image$setState(NULL)
+        }
+
+        if (isTRUE(self$options$plots) && !isTRUE(self$options$hclust) && self$options$plotOrder != "original") {
+            if (anyNA(cor$r)) {
+                msg <- .("Correlation matrix reordering was skipped because the correlation matrix contains missing (NA/NaN) values.")
+                if (!("corOrderNaWarn" %in% names(self$results))) {
+                    self$results$insert(1, jmvcore::Notice$new(self$options,
+                        name = "corOrderNaWarn",
+                        type = jmvcore::NoticeType$WARNING,
+                        content = msg
+                    ))
+                } else {
+                    self$results$get("corOrderNaWarn")$setContent(msg)
+                }
             } else {
-              image$setState(NULL)
-            }
-            if (!self$options$hclust && self$options$plotOrder != "original") {
                 order <- corrplot::corrMatOrder(cor$r, order = self$options$plotOrder)
                 cor$r <- cor$r[order, order]
                 cor$p <- cor$p[order, order]
                 cor$order <- order
             }
+        }
 
-            image <- self$results$plot
-            image$setState(cor)
+        image <- self$results$plot
+        image$setState(cor)
 
-            if (self$options$plots && self$options$clustMat && nVars > 2 && (self$options$hclust || (self$options$clustMan > ""))) {
-                posClust <- list()
-                if (self$options$hclust && !is.null(cor$hc)) {
-                    hc <- cor$hc
-                    ct <- cutree(hc, k=ifelse(self$options$numClust > nVars, nVars, self$options$numClust))
-                    ct <- ct[hc$order]
-                    ct <- c(ct[!duplicated(ct)], ct[length(ct)])
-                    posClust <- pmatch(names(ct), rownames(cor$r), nomatch=nVars)
-                } else if (self$options$clustMan > "") {
-                    vec_str <- trimws(strsplit(self$options$clustMan, ",")[[1]])
-                    vec_man <- as.numeric(vec_str)
-                    posClust <- c(1, vec_man, nVars)
-                }
-                if (length(posClust) > 0) {
-                    nCl <- length(posClust)
-                    posClust[nCl] <- posClust[nCl] + 1
-                    splAt <- function(x, pos) unname(split(x, findInterval(x, pos)))
-                    vec_spl <- splAt(1:nVars, posClust)
-                    if (length(vec_spl) >= 2) {
-                        cmb <- combn(1:(length(vec_spl)), 2)
-                        images <- self$results$get('rplots')
-                        for (i in 1:ncol(cmb)) {
-                            cm <- cmb[, i]
-                            if (length(vec_spl[[cm[1]]]) > length(vec_spl[[cm[2]]])) {
-                                m1 <- vec_spl[[cm[2]]]; m2 <- vec_spl[[cm[1]]]
-                            } else {
-                                m1 <- vec_spl[[cm[1]]]; m2 <- vec_spl[[cm[2]]]
-                            }
-                            crr <- list(
-                                r = cor$r[m1, m2, drop=FALSE],
-                                p = cor$p[m1, m2, drop=FALSE],
-                                m = cor$s
-                            )
-                            key <- paste(cm[1], cm[2], sep="_")
-                            if (key %in% images$itemKeys) {
-                                img_item <- images$get(key=key)
-                                nm <- jmvcore::format(.("Matrix #{i}"), i=i+nCl-1)
-                                img_item$setTitle(nm)
-                                img_item$setStatus('complete')
-                                img_item$setVisible(visible=TRUE)
-                                img_item$setState(crr)
-                            }
-                        }
-                    }
-                }
+        if (self$options$plots && self$options$clustMat && nVars > 2 && (self$options$hclust || (self$options$clustMan > ""))) {
+            posClust <- list()
+            if (self$options$hclust && !is.null(cor$hc)) {
+                hc <- cor$hc
+                ct <- cutree(hc, k=ifelse(self$options$numClust > nVars, nVars, self$options$numClust))
+                ct <- ct[hc$order]
+                ct <- c(ct[!duplicated(ct)], ct[length(ct)])
+                posClust <- pmatch(names(ct), rownames(cor$r), nomatch=nVars)
+            } else if (self$options$clustMan > "") {
+                vec_str <- trimws(strsplit(self$options$clustMan, ",")[[1]])
+                vec_man <- as.numeric(vec_str)
+                posClust <- c(1, vec_man, nVars)
             }
-
-            if (self$options$glasso) {
-                netMethod <- self$options$netMethod
-                
-                if (netMethod == "glasso") {
-                    if ( ! (requireNamespace("glasso", quietly = TRUE) && requireNamespace("qgraph", quietly = TRUE))) {
-                        jmvcore::reject(.("Packages 'glasso' and 'qgraph' are required for this analysis. Please install them."), code='')
-                    }
-                    
-                    if (any(is.na(corr))) {
-                        jmvcore::reject(.("Correlation matrix contains missing values. Cannot compute Graphical Lasso."), code='')
-                    }
-                    
-                    n <- sum(complete.cases(dat[, vars, drop=FALSE]))
-                    if (n < 4) {
-                        jmvcore::reject(.("Sample size is too small to compute Graphical Lasso."), code='')
-                    }
-                    
-                    # Check if corr is positive definite. If not, try to make it positive definite.
-                    pd_adjusted <- FALSE
-                    ev <- eigen(corr, symmetric = TRUE, only.values = TRUE)$values
-                    if (any(ev <= 1e-8)) {
-                        if (requireNamespace("Matrix", quietly = TRUE)) {
-                            c_names <- colnames(corr)
-                            r_names <- rownames(corr)
-                            npd <- Matrix::nearPD(corr, corr = TRUE)
-                            corr <- as.matrix(npd$mat)
-                            colnames(corr) <- c_names
-                            rownames(corr) <- r_names
-                            pd_adjusted <- TRUE
-                        }
-                    }
-                    
-                    pcor <- tryCatch({
-                        if (self$options$glassoType == "ebic") {
-                            gamma <- self$options$glassoGamma
-                            res <- qgraph::EBICglasso(corr, n = n, gamma = gamma, penalize.diagonal = FALSE)
-                            res
+            if (length(posClust) > 0) {
+                nCl <- length(posClust)
+                posClust[nCl] <- posClust[nCl] + 1
+                splAt <- function(x, pos) unname(split(x, findInterval(x, pos)))
+                vec_spl <- splAt(1:nVars, posClust)
+                if (length(vec_spl) >= 2) {
+                    cmb <- combn(1:(length(vec_spl)), 2)
+                    images <- self$results$get('rplots')
+                    for (i in 1:ncol(cmb)) {
+                        cm <- cmb[, i]
+                        if (length(vec_spl[[cm[1]]]) > length(vec_spl[[cm[2]]])) {
+                            m1 <- vec_spl[[cm[2]]]; m2 <- vec_spl[[cm[1]]]
                         } else {
-                            rho <- self$options$glassoRho
-                            gl <- glasso::glasso(corr, rho = rho, penalize.diagonal = FALSE)
-                            wi <- gl$wi
-                            d <- diag(wi)
-                            if (any(d <= 0)) {
-                                stop(.("Precision matrix diagonal elements are not all positive."))
-                            }
-                            pcor_mat <- -wi / (sqrt(d) %*% t(sqrt(d)))
-                            diag(pcor_mat) <- 0
-                            pcor_mat <- (pcor_mat + t(pcor_mat)) / 2
-                            pcor_mat
+                            m1 <- vec_spl[[cm[1]]]; m2 <- vec_spl[[cm[2]]]
                         }
-                    }, error = function(e) {
-                        jmvcore::reject(jmvcore::format(.("Error in Graphical Lasso calculation: {}"), e$message), code='')
-                    })
-                    
-                    colnames(pcor) <- vars
-                    rownames(pcor) <- vars
-                    
-                    # Calculate p-values for partial correlations
-                    df_glasso <- n - length(vars)
-                    corp_glasso <- matrix(NA, nrow=length(vars), ncol=length(vars))
-                    if (df_glasso > 0) {
-                        t_val <- ifelse(abs(pcor) < 1, pcor * sqrt(df_glasso / (1 - pcor^2)), Inf)
-                        corp_glasso <- 2 * pt(abs(t_val), df = df_glasso, lower.tail = FALSE)
-                        diag(corp_glasso) <- 0
-                        
-                        if (self$options$adjust != 'none') {
-                            pp_glasso <- corp_glasso[lower.tri(corp_glasso, diag = FALSE)]
-                            pp_glasso <- p.adjust(pp_glasso, self$options$adjust)
-                            corp_glasso[lower.tri(corp_glasso, diag = FALSE)] <- pp_glasso
-                            
-                            pp_glasso <- corp_glasso[upper.tri(corp_glasso, diag = FALSE)]
-                            pp_glasso <- p.adjust(pp_glasso, self$options$adjust)
-                            corp_glasso[upper.tri(corp_glasso, diag = FALSE)] <- pp_glasso
-                        }
-                    }
-                } else if (netMethod == "classic") {
-                    # Classic partial correlation using ppcor
-                    if ( ! (requireNamespace("ppcor", quietly = TRUE) && requireNamespace("qgraph", quietly = TRUE))) {
-                        jmvcore::reject(.("Packages 'ppcor' and 'qgraph' are required for this analysis. Please install them."), code='')
-                    }
-                    
-                    # Prepare data: convert variables to numeric and omit NA
-                    c_dat <- dat[, vars, drop=FALSE]
-                    for (v in vars) {
-                        c_dat[[v]] <- jmvcore::toNumeric(c_dat[[v]])
-                    }
-                    c_dat <- c_dat[complete.cases(c_dat), , drop=FALSE]
-                    n <- nrow(c_dat)
-                    
-                    if (n < 4) {
-                        jmvcore::reject(.("Sample size is too small to compute Classical Partial Correlation."), code='')
-                    }
-                    
-                    pd_adjusted <- FALSE
-                    res_pcor <- tryCatch({
-                        ppcor::pcor(c_dat, method = self$options$method)
-                    }, error = function(e) {
-                        jmvcore::reject(jmvcore::format(.("Error in Classical Partial Correlation calculation: {}"), e$message), code='')
-                    })
-                    
-                    pcor <- res_pcor$estimate
-                    corp_glasso <- res_pcor$p.value
-                    df_glasso <- n - length(vars)
-                    
-                    # Apply multiple comparison adjustment to classic partial correlation p-values
-                    if (self$options$adjust != 'none') {
-                        pp_glasso <- corp_glasso[lower.tri(corp_glasso, diag = FALSE)]
-                        pp_glasso <- p.adjust(pp_glasso, self$options$adjust)
-                        corp_glasso[lower.tri(corp_glasso, diag = FALSE)] <- pp_glasso
-                        
-                        pp_glasso <- corp_glasso[upper.tri(corp_glasso, diag = FALSE)]
-                        pp_glasso <- p.adjust(pp_glasso, self$options$adjust)
-                        corp_glasso[upper.tri(corp_glasso, diag = FALSE)] <- pp_glasso
-                    }
-                } else {
-                    # Classic semi-partial correlation using ppcor
-                    if ( ! (requireNamespace("ppcor", quietly = TRUE) && requireNamespace("qgraph", quietly = TRUE))) {
-                        jmvcore::reject(.("Packages 'ppcor' and 'qgraph' are required for this analysis. Please install them."), code='')
-                    }
-                    
-                    # Prepare data: convert variables to numeric and omit NA
-                    c_dat <- dat[, vars, drop=FALSE]
-                    for (v in vars) {
-                        c_dat[[v]] <- jmvcore::toNumeric(c_dat[[v]])
-                    }
-                    c_dat <- c_dat[complete.cases(c_dat), , drop=FALSE]
-                    n <- nrow(c_dat)
-                    
-                    if (n < 4) {
-                        jmvcore::reject(.("Sample size is too small to compute Classical Semi-Partial Correlation."), code='')
-                    }
-                    
-                    pd_adjusted <- FALSE
-                    res_spcor <- tryCatch({
-                        ppcor::spcor(c_dat, method = self$options$method)
-                    }, error = function(e) {
-                        jmvcore::reject(jmvcore::format(.("Error in Classical Semi-Partial Correlation calculation: {}"), e$message), code='')
-                    })
-                    
-                    pcor <- res_spcor$estimate
-                    corp_glasso <- res_spcor$p.value
-                    df_glasso <- n - length(vars)
-                    
-                    # Apply multiple comparison adjustment to classic semi-partial correlation p-values
-                    if (self$options$adjust != 'none') {
-                        diag_mask <- diag(nrow(corp_glasso)) == 1
-                        p_vals <- corp_glasso[!diag_mask]
-                        p_vals <- p.adjust(p_vals, self$options$adjust)
-                        corp_glasso[!diag_mask] <- p_vals
-                    }
-                }
-                
-                # Fill table
-                glassoTable <- self$results$glassoGroup$glassoTable
-                for (i in seq_along(vars)) {
-                    rowVarName <- vars[[i]]
-                    values <- list()
-                    for (j in seq_along(vars)) {
-                        colVarName <- vars[[j]]
-                        if (i == j) {
-                             values[[paste0(colVarName, '[r]')]] <- '\u2013'
-                             values[[paste0(colVarName, '[p]')]] <- '\u2013'
-                             values[[paste0(colVarName, '[n]')]] <- '\u2013'
-                        } else if (j > i && netMethod != "semiclassic") {
-                            values[[paste0(colVarName, '[r]')]] <- ''
-                            values[[paste0(colVarName, '[p]')]] <- ''
-                            values[[paste0(colVarName, '[n]')]] <- ''
-                        } else {
-                            values[[paste0(colVarName, '[r]')]] <- pcor[i, j]
-                            values[[paste0(colVarName, '[p]')]] <- corp_glasso[i, j]
-                            values[[paste0(colVarName, '[n]')]] <- n
-                        }
-                    }
-                    glassoTable$setRow(rowKey=rowVarName, values)
-                    
-                    if (self$options$flag && df_glasso > 0) {
-                        for (j in seq_along(vars)) {
-                            colVarName <- vars[[j]]
-                            if (j != i && (j < i || netMethod == "semiclassic")) {
-                                p_val <- corp_glasso[i, j]
-                                if (!is.na(p_val)) {
-                                    if (p_val < .001) {
-                                        glassoTable$addSymbol(rowKey=rowVarName, paste0(colVarName, '[r]'), '***')
-                                    } else if (p_val < .01) {
-                                        glassoTable$addSymbol(rowKey=rowVarName, paste0(colVarName, '[r]'), '**')
-                                    } else if (p_val < .05) {
-                                        glassoTable$addSymbol(rowKey=rowVarName, paste0(colVarName, '[r]'), '*')
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                
-                 # Set notes for glassoTable
-                 if (pd_adjusted) {
-                     glassoTable$setNote('pd_warning', .("The correlation matrix was not positive definite and was adjusted to the nearest positive definite matrix to calculate Graphical Lasso."))
-                 } else {
-                     glassoTable$setNote('pd_warning', NULL)
-                 }
-
-                 if (self$options$flag) {
-                     sign <- '* p < .05, ** p < .01, *** p < .001'
-                                  glassoTable$setNote('flag', sign)
-                 } else {
-                     glassoTable$setNote('flag', NULL)
-                 }
-                
-                if (self$options$adjust != 'none') {
-                    glassoTable$setNote('adjust', jmvcore::format(.("Simultaneous multiple correlation comparisons using {n} method"), n=self$options$adjust))
-                } else {
-                    glassoTable$setNote('adjust', NULL)
-                }
-                
-                if (netMethod == "glasso") {
-                    if (self$options$glassoType == "ebic") {
-                        glassoTable$setNote('glasso_tuning', jmvcore::format(.("<b>Method</b>: Graphical Lasso (GLASSO) with Extended Bayesian Information Criterion (EBIC) tuning parameter selection (gamma = {gamma}). GLASSO uses L1 regularization to shrink weak partial correlations to exactly zero, producing a sparse network."), gamma=self$options$glassoGamma))
-                    } else {
-                        glassoTable$setNote('glasso_tuning', jmvcore::format(.("<b>Method</b>: Graphical Lasso (GLASSO) with a manual penalty parameter (rho = {rho}). GLASSO uses L1 regularization to shrink weak partial correlations to exactly zero, producing a sparse network."), rho=self$options$glassoRho))
-                    }
-                } else if (netMethod == "classic") {
-                    glassoTable$setNote('glasso_tuning', .("<b>Method</b>: Classical Partial Correlation (no regularization/L1 penalty). Computes the linear association between each pair of variables while controlling for all other variables in the dataset, producing a fully connected network."))
-                } else {
-                    glassoTable$setNote('glasso_tuning', .("<b>Method</b>: Classical Semi-Partial Correlation (no regularization/L1 penalty). Computes the linear association between each pair of variables while controlling for all other variables in the dataset from only the second variable, yielding an asymmetric network."))
-                }
-
-                # Calculate Centrality
-                node_cent <- NULL
-                if (self$options$glassoHub || self$options$glassoPlotScale) {
-                    cent <- qgraph::centrality_auto(pcor)
-                    node_cent <- cent$node.centrality
-                }
-
-                # Fill Hub markers table
-                if (self$options$glassoHub && !is.null(node_cent)) {
-                    hubTable <- self$results$glassoGroup$glassoHubTable
-                    hubTable$deleteRows()
-                    hubTable$setNote('cent_intro', .("<b>Centrality metrics</b> (different measures of a node's importance in the network)."))
-                    hubTable$setNote('cent_strength', .("<b>STRENGTH</b>: sum of absolute weights of connected edges; shows how strongly a node is directly connected to its neighbors."))
-                    hubTable$setNote('cent_closeness', .("<b>CLOSENESS</b>: inverse of the sum of shortest path lengths to all other nodes; shows how central a node is in terms of distance."))
-                    hubTable$setNote('cent_betweenness', .("<b>BETWEENNESS</b>: number of shortest paths between all pairs of nodes that pass through this node; shows its importance as a \"bridge\" or transit point."))
-                    hubTable$setNote('cent_influence', .("<b>EXPECTED INFLUENCE</b>: sum of signed weights of connected edges; shows the node's net impact on the network, considering positive and negative relations."))
-                    
-                    hub_data <- list()
-                    for (i in seq_along(vars)) {
-                        varName <- vars[[i]]
-                        
-                        # Robustly extract metrics based on available columns in node_cent
-                        strength <- 0
-                        if ("Strength" %in% colnames(node_cent)) {
-                            strength <- node_cent[i, "Strength"]
-                        } else if ("strength" %in% colnames(node_cent)) {
-                            strength <- node_cent[i, "strength"]
-                        } else if ("Degree" %in% colnames(node_cent)) {
-                            strength <- node_cent[i, "Degree"]
-                        } else if ("degree" %in% colnames(node_cent)) {
-                            strength <- node_cent[i, "degree"]
-                        }
-                        
-                        closeness <- 0
-                        if ("Closeness" %in% colnames(node_cent)) {
-                            closeness <- node_cent[i, "Closeness"]
-                        } else if ("closeness" %in% colnames(node_cent)) {
-                            closeness <- node_cent[i, "closeness"]
-                        }
-                        
-                        betweenness <- 0
-                        if ("Betweenness" %in% colnames(node_cent)) {
-                            betweenness <- node_cent[i, "Betweenness"]
-                        } else if ("betweenness" %in% colnames(node_cent)) {
-                            betweenness <- node_cent[i, "betweenness"]
-                        }
-                        
-                        influence <- 0
-                        if ("ExpectedInfluence" %in% colnames(node_cent)) {
-                            influence <- node_cent[i, "ExpectedInfluence"]
-                        } else if ("expectedinfluence" %in% colnames(node_cent)) {
-                            influence <- node_cent[i, "expectedinfluence"]
-                        } else {
-                            influence <- sum(pcor[varName, ])
-                        }
-                        
-                        hub_data[[i]] <- list(
-                            var = varName,
-                            strength = strength,
-                            closeness = closeness,
-                            betweenness = betweenness,
-                            influence = influence
+                        crr <- list(
+                            r = cor$r[m1, m2, drop=FALSE],
+                            p = cor$p[m1, m2, drop=FALSE],
+                            m = cor$s
                         )
-                    }
-                    
-                    # Sort the collected rows by strength in descending order
-                    strengths <- sapply(hub_data, function(x) x$strength)
-                    sorted_indices <- order(strengths, decreasing = TRUE)
-                    sorted_hub_data <- hub_data[sorted_indices]
-                    
-                    for (row in sorted_hub_data) {
-                        hubTable$addRow(rowKey = row$var, values = list(
-                            var = row$var,
-                            strength = row$strength,
-                            closeness = row$closeness,
-                            betweenness = row$betweenness,
-                            influence = row$influence
-                        ))
-                    }
-                }
-                
-                # Determine clusters if any
-                clusters <- NULL
-                if (self$options$hclust && nVars > 2) {
-                    nClust <- ifelse(self$options$numClust > nVars, nVars, self$options$numClust)
-                    hc <- hclust(dist(corr, method="euclidean"), method=self$options$clustMet)
-                    ct <- cutree(hc, k=nClust)
-                    clusters <- split(names(ct), ct)
-                } else if (self$options$clustMan > "" && nVars > 2) {
-                    vec <- as.numeric(strsplit(self$options$clustMan, ",")[[1]])
-                    posClust <- c(1, vec, nVars)
-                    splAt  <- function(x, pos) unname(split(x, findInterval(seq_along(x), pos)))
-                    clust_nodes <- splAt(vars, posClust)
-                    clusters <- clust_nodes
-                }
-
-                if (!is.null(clusters)) {
-                    if (is.null(names(clusters))) {
-                        names(clusters) <- seq_along(clusters)
-                    }
-                    names(clusters) <- sapply(names(clusters), function(name) jmvcore::format(.("Cluster {i}"), i=name))
-                }
-                
-                # Set plot state
-                gplot <- self$results$glassoGroup$glassoPlot
-                gplot$setState(list(pcor = pcor, vars = vars, subs = subs, clusters = clusters, centrality = node_cent))
-
-                # Centrality Plot State
-                if (self$options$glassoCentralityPlot) {
-                    cplot <- self$results$glassoGroup$glassoCentralityPlot
-                    cplot$setState(list(pcor = pcor, vars = vars, centrality = node_cent))
-                }
-
-                # Network Stability Analysis
-                if (self$options$glassoStability) {
-                    stabTable <- self$results$glassoGroup$glassoStabilityTable
-                    stabTable$deleteRows()
-                    
-                    boot_n <- self$options$glassoBootN
-                    boot_type <- self$options$glassoBootType
-                    
-                    clean_data <- data.frame(lapply(dat[, vars, drop = FALSE], jmvcore::toNumeric), check.names = FALSE)
-                    clean_data <- clean_data[complete.cases(clean_data), , drop = FALSE]
-                    
-                    private$.checkpoint()
-                    stab_res <- private$.computeNetworkStability(clean_data, vars, boot_n, boot_type, pcor)
-                    
-                    for (row in stab_res$table_data) {
-                        stabTable$addRow(rowKey = row$metric, values = row)
-                    }
-                    
-                    if (self$options$glassoStabilityPlot) {
-                        splot <- self$results$glassoGroup$glassoStabilityPlot
-                        splot$setState(list(stab_res = stab_res, boot_type = boot_type, vars = vars))
+                        key <- paste(cm[1], cm[2], sep="_")
+                        if (key %in% images$itemKeys) {
+                            img_item <- images$get(key=key)
+                            nm <- jmvcore::format(.("Matrix #{i}"), i=i+nCl-1)
+                            img_item$setTitle(nm)
+                            img_item$setStatus('complete')
+                            img_item$setVisible(visible=TRUE)
+                            img_item$setState(crr)
+                        }
                     }
                 }
             }
-         }
+        }
 
-       },
+        cor
+     },
+
+     .computeGlassoPartialCors = function(dat, vars, corr) {
+        if (!(requireNamespace("glasso", quietly = TRUE) && requireNamespace("qgraph", quietly = TRUE))) {
+            jmvcore::reject(.("Packages 'glasso' and 'qgraph' are required for this analysis. Please install them."), code='')
+        }
+
+        if (any(is.na(corr))) {
+            jmvcore::reject(.("Correlation matrix contains missing values. Cannot compute Graphical Lasso."), code='')
+        }
+
+        n <- sum(complete.cases(dat[, vars, drop=FALSE]))
+        if (n < 4) {
+            jmvcore::reject(.("Sample size is too small to compute Graphical Lasso."), code='')
+        }
+
+        # Check if corr is positive definite. If not, try to make it positive definite.
+        pd_adjusted <- FALSE
+        ev <- eigen(corr, symmetric = TRUE, only.values = TRUE)$values
+        if (any(ev <= 1e-8)) {
+            if (requireNamespace("Matrix", quietly = TRUE)) {
+                c_names <- colnames(corr)
+                r_names <- rownames(corr)
+                npd <- Matrix::nearPD(corr, corr = TRUE)
+                corr <- as.matrix(npd$mat)
+                colnames(corr) <- c_names
+                rownames(corr) <- r_names
+                pd_adjusted <- TRUE
+            }
+        }
+
+        pcor <- tryCatch({
+            if (self$options$glassoType == "ebic") {
+                gamma <- self$options$glassoGamma
+                qgraph::EBICglasso(corr, n = n, gamma = gamma, penalize.diagonal = FALSE)
+            } else {
+                rho <- self$options$glassoRho
+                gl <- glasso::glasso(corr, rho = rho, penalize.diagonal = FALSE)
+                wi <- gl$wi
+                d <- diag(wi)
+                if (any(d <= 0)) {
+                    stop(.("Precision matrix diagonal elements are not all positive."))
+                }
+                pcor_mat <- -wi / (sqrt(d) %*% t(sqrt(d)))
+                diag(pcor_mat) <- 0
+                (pcor_mat + t(pcor_mat)) / 2
+            }
+        }, error = function(e) {
+            jmvcore::reject(jmvcore::format(.("Error in Graphical Lasso calculation: {}"), e$message), code='')
+        })
+
+        colnames(pcor) <- vars
+        rownames(pcor) <- vars
+
+        # Calculate p-values for partial correlations
+        df_glasso <- n - length(vars)
+        corp_glasso <- matrix(NA, nrow=length(vars), ncol=length(vars))
+        if (df_glasso > 0) {
+            t_val <- ifelse(abs(pcor) < 1, pcor * sqrt(df_glasso / (1 - pcor^2)), Inf)
+            corp_glasso <- 2 * pt(abs(t_val), df = df_glasso, lower.tail = FALSE)
+            diag(corp_glasso) <- 0
+
+            if (self$options$adjust != 'none') {
+                corp_glasso <- private$.adjustMatrixUpperLowerP(corp_glasso, self$options$adjust)
+            }
+        }
+
+        list(pcor = pcor, corp = corp_glasso, df = df_glasso, pd_adjusted = pd_adjusted, corr = corr, n = n)
+     },
+
+     .computeClassicPartialCors = function(dat, vars, netMethod, corr) {
+        if (!(requireNamespace("ppcor", quietly = TRUE) && requireNamespace("qgraph", quietly = TRUE))) {
+            jmvcore::reject(.("Packages 'ppcor' and 'qgraph' are required for this analysis. Please install them."), code='')
+        }
+
+        # Prepare data: convert variables to numeric and omit NA
+        c_dat <- dat[, vars, drop=FALSE]
+        for (v in vars) {
+            c_dat[[v]] <- jmvcore::toNumeric(c_dat[[v]])
+        }
+        c_dat <- c_dat[complete.cases(c_dat), , drop=FALSE]
+        n <- nrow(c_dat)
+
+        is_classic <- (netMethod == "classic")
+        if (n < 4) {
+            msg <- if (is_classic) {
+                .("Sample size is too small to compute Classical Partial Correlation.")
+            } else {
+                .("Sample size is too small to compute Classical Semi-Partial Correlation.")
+            }
+            jmvcore::reject(msg, code='')
+        }
+
+        res_obj <- tryCatch({
+            if (is_classic) ppcor::pcor(c_dat, method = self$options$method)
+            else ppcor::spcor(c_dat, method = self$options$method)
+        }, error = function(e) {
+            fmt <- if (is_classic) {
+                .("Error in Classical Partial Correlation calculation: {}")
+            } else {
+                .("Error in Classical Semi-Partial Correlation calculation: {}")
+            }
+            jmvcore::reject(jmvcore::format(fmt, e$message), code='')
+        })
+
+        pcor <- res_obj$estimate
+        corp_glasso <- res_obj$p.value
+        df_glasso <- n - length(vars)
+
+        if (self$options$adjust != 'none') {
+            if (is_classic) {
+                corp_glasso <- private$.adjustMatrixUpperLowerP(corp_glasso, self$options$adjust)
+            } else {
+                diag_mask <- diag(nrow(corp_glasso)) == 1
+                p_vals <- corp_glasso[!diag_mask]
+                p_vals <- p.adjust(p_vals, self$options$adjust)
+                corp_glasso[!diag_mask] <- p_vals
+            }
+        }
+
+        list(pcor = pcor, corp = corp_glasso, df = df_glasso, pd_adjusted = FALSE, corr = corr, n = n)
+     },
+
+     .populateGlassoTableAndNotes = function(net_res, vars, netMethod) {
+        pcor <- net_res$pcor
+        corp_glasso <- net_res$corp
+        df_glasso <- net_res$df
+        n <- net_res$n
+        pd_adjusted <- net_res$pd_adjusted
+
+        glassoTable <- self$results$glassoGroup$glassoTable
+        for (i in seq_along(vars)) {
+            rowVarName <- vars[[i]]
+            values <- list()
+            for (j in seq_along(vars)) {
+                colVarName <- vars[[j]]
+                if (i == j) {
+                    values[[paste0(colVarName, '[r]')]] <- '\u2013'
+                    values[[paste0(colVarName, '[p]')]] <- '\u2013'
+                    values[[paste0(colVarName, '[n]')]] <- '\u2013'
+                } else if (j > i && netMethod != "semiclassic") {
+                    values[[paste0(colVarName, '[r]')]] <- ''
+                    values[[paste0(colVarName, '[p]')]] <- ''
+                    values[[paste0(colVarName, '[n]')]] <- ''
+                } else {
+                    values[[paste0(colVarName, '[r]')]] <- pcor[i, j]
+                    values[[paste0(colVarName, '[p]')]] <- corp_glasso[i, j]
+                    values[[paste0(colVarName, '[n]')]] <- n
+                }
+            }
+            glassoTable$setRow(rowKey=rowVarName, values)
+
+            if (self$options$flag && df_glasso > 0) {
+                for (j in seq_along(vars)) {
+                    colVarName <- vars[[j]]
+                    if (j != i && (j < i || netMethod == "semiclassic")) {
+                        p_val <- corp_glasso[i, j]
+                        if (!is.na(p_val)) {
+                            if (p_val < .001) {
+                                glassoTable$addSymbol(rowKey=rowVarName, paste0(colVarName, '[r]'), '***')
+                            } else if (p_val < .01) {
+                                glassoTable$addSymbol(rowKey=rowVarName, paste0(colVarName, '[r]'), '**')
+                            } else if (p_val < .05) {
+                                glassoTable$addSymbol(rowKey=rowVarName, paste0(colVarName, '[r]'), '*')
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (pd_adjusted) {
+            glassoTable$setNote('pd_warning', .("The correlation matrix was not positive definite and was adjusted to the nearest positive definite matrix to calculate Graphical Lasso."))
+        } else {
+            glassoTable$setNote('pd_warning', NULL)
+        }
+
+        if (self$options$flag) {
+            sign <- '* p < .05, ** p < .01, *** p < .001'
+            glassoTable$setNote('flag', sign)
+        } else {
+            glassoTable$setNote('flag', NULL)
+        }
+
+        if (self$options$adjust != 'none') {
+            glassoTable$setNote('adjust', jmvcore::format(.("Simultaneous multiple correlation comparisons using {n} method"), n=self$options$adjust))
+        } else {
+            glassoTable$setNote('adjust', NULL)
+        }
+
+        if (netMethod == "glasso") {
+            if (self$options$glassoType == "ebic") {
+                glassoTable$setNote('glasso_tuning', jmvcore::format(.("<b>Method</b>: Graphical Lasso (GLASSO) with Extended Bayesian Information Criterion (EBIC) tuning parameter selection (gamma = {gamma}). GLASSO uses L1 regularization to shrink weak partial correlations to exactly zero, producing a sparse network."), gamma=self$options$glassoGamma))
+            } else {
+                glassoTable$setNote('glasso_tuning', jmvcore::format(.("<b>Method</b>: Graphical Lasso (GLASSO) with a manual penalty parameter (rho = {rho}). GLASSO uses L1 regularization to shrink weak partial correlations to exactly zero, producing a sparse network."), rho=self$options$glassoRho))
+            }
+        } else if (netMethod == "classic") {
+            glassoTable$setNote('glasso_tuning', .("<b>Method</b>: Classical Partial Correlation (no regularization/L1 penalty). Computes the linear association between each pair of variables while controlling for all other variables in the dataset, producing a fully connected network."))
+        } else {
+            glassoTable$setNote('glasso_tuning', .("<b>Method</b>: Classical Semi-Partial Correlation (no regularization/L1 penalty). Computes the linear association between each pair of variables while controlling for all other variables in the dataset from only the second variable, yielding an asymmetric network."))
+        }
+     },
+
+     .extractCentCol = function(node_cent, i, candidates, default = 0) {
+        cnames <- colnames(node_cent)
+        for (nm in candidates) {
+            if (nm %in% cnames) return(node_cent[i, nm])
+        }
+        default
+     },
+
+     .populateGlassoCentralityAndHub = function(pcor, vars) {
+        node_cent <- NULL
+        if (self$options$glassoHub || self$options$glassoPlotScale) {
+            cent <- qgraph::centrality_auto(pcor)
+            node_cent <- cent$node.centrality
+        }
+
+        if (self$options$glassoHub && !is.null(node_cent)) {
+            hubTable <- self$results$glassoGroup$glassoHubTable
+            hubTable$deleteRows()
+            hubTable$setNote('cent_intro', .("<b>Centrality metrics</b> (different measures of a node's importance in the network)."))
+            hubTable$setNote('cent_strength', .("<b>STRENGTH</b>: sum of absolute weights of connected edges; shows how strongly a node is directly connected to its neighbors."))
+            hubTable$setNote('cent_closeness', .("<b>CLOSENESS</b>: inverse of the sum of shortest path lengths to all other nodes; shows how central a node is in terms of distance."))
+            hubTable$setNote('cent_betweenness', .("<b>BETWEENNESS</b>: number of shortest paths between all pairs of nodes that pass through this node; shows its importance as a \"bridge\" or transit point."))
+            hubTable$setNote('cent_influence', .("<b>EXPECTED INFLUENCE</b>: sum of signed weights of connected edges; shows the node's net impact on the network, considering positive and negative relations."))
+
+            hub_data <- list()
+            for (i in seq_along(vars)) {
+                varName <- vars[[i]]
+                strength <- private$.extractCentCol(node_cent, i, c("Strength", "strength", "Degree", "degree"))
+                closeness <- private$.extractCentCol(node_cent, i, c("Closeness", "closeness"))
+                betweenness <- private$.extractCentCol(node_cent, i, c("Betweenness", "betweenness"))
+                influence <- private$.extractCentCol(node_cent, i, c("ExpectedInfluence", "expectedinfluence"), default = NA_real_)
+                if (is.na(influence)) {
+                    influence <- sum(pcor[varName, ])
+                }
+
+                hub_data[[i]] <- list(
+                    var = varName,
+                    strength = strength,
+                    closeness = closeness,
+                    betweenness = betweenness,
+                    influence = influence
+                )
+            }
+
+            strengths <- sapply(hub_data, function(x) x$strength)
+            sorted_hub_data <- hub_data[order(strengths, decreasing = TRUE)]
+            for (row in sorted_hub_data) {
+                hubTable$addRow(rowKey = row$var, values = list(
+                    var = row$var,
+                    strength = row$strength,
+                    closeness = row$closeness,
+                    betweenness = row$betweenness,
+                    influence = row$influence
+                ))
+            }
+        }
+
+        node_cent
+     },
+
+     .populateGlassoPlotsAndStability = function(dat, vars, subs, corr, pcor, node_cent) {
+        nVars <- length(vars)
+        clusters <- NULL
+        if (self$options$hclust && nVars > 2) {
+            nClust <- ifelse(self$options$numClust > nVars, nVars, self$options$numClust)
+            hc <- hclust(dist(corr, method="euclidean"), method=self$options$clustMet)
+            ct <- cutree(hc, k=nClust)
+            clusters <- split(names(ct), ct)
+        } else if (self$options$clustMan > "" && nVars > 2) {
+            vec <- as.numeric(strsplit(self$options$clustMan, ",")[[1]])
+            posClust <- c(1, vec, nVars)
+            splAt <- function(x, pos) unname(split(x, findInterval(seq_along(x), pos)))
+            clusters <- splAt(vars, posClust)
+        }
+
+        if (!is.null(clusters)) {
+            if (is.null(names(clusters))) {
+                names(clusters) <- seq_along(clusters)
+            }
+            names(clusters) <- sapply(names(clusters), function(name) jmvcore::format(.("Cluster {i}"), i=name))
+        }
+
+        gplot <- self$results$glassoGroup$glassoPlot
+        gplot$setState(list(pcor = pcor, vars = vars, subs = subs, clusters = clusters, centrality = node_cent))
+
+        if (self$options$glassoCentralityPlot) {
+            cplot <- self$results$glassoGroup$glassoCentralityPlot
+            cplot$setState(list(pcor = pcor, vars = vars, centrality = node_cent))
+        }
+
+        if (self$options$glassoStability) {
+            stabTable <- self$results$glassoGroup$glassoStabilityTable
+            stabTable$deleteRows()
+
+            boot_n <- self$options$glassoBootN
+            boot_type <- self$options$glassoBootType
+
+            clean_data <- data.frame(lapply(dat[, vars, drop = FALSE], jmvcore::toNumeric), check.names = FALSE)
+            clean_data <- clean_data[complete.cases(clean_data), , drop = FALSE]
+
+            private$.checkpoint()
+            stab_res <- private$.computeNetworkStability(clean_data, vars, boot_n, boot_type, pcor)
+
+            for (row in stab_res$table_data) {
+                stabTable$addRow(rowKey = row$metric, values = row)
+            }
+
+            if (self$options$glassoStabilityPlot) {
+                splot <- self$results$glassoGroup$glassoStabilityPlot
+                splot$setState(list(stab_res = stab_res, boot_type = boot_type, vars = vars))
+            }
+        }
+     },
+
+     .runNetworkAnalysis = function(dat, vars, subs, corr) {
+        netMethod <- self$options$netMethod
+        net_res <- if (netMethod == "glasso") {
+            private$.computeGlassoPartialCors(dat, vars, corr)
+        } else {
+            private$.computeClassicPartialCors(dat, vars, netMethod, corr)
+        }
+
+        private$.populateGlassoTableAndNotes(net_res, vars, netMethod)
+        node_cent <- private$.populateGlassoCentralityAndHub(net_res$pcor, vars)
+        private$.populateGlassoPlotsAndStability(dat, vars, subs, net_res$corr, net_res$pcor, node_cent)
+     },
 
       .test=function(var1, var2, hyp, mtord) {
         #options(OutDec=",")

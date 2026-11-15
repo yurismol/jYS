@@ -13,7 +13,7 @@ children:
         name: design
       - name: es
         type: TextBox
-        label: Minimally-interesting effect size
+        label: Minimally interesting effect size
         format: number
         enable: (!calc:es)
       - name: power
@@ -37,7 +37,7 @@ children:
           - value: 0.001
       - name: alt
         type: ComboBox
-        label: Tails
+        label: Alternative hypothesis (tails)
         options:
           - title: two-tailed
             name: two.sided

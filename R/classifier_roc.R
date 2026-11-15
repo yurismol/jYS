@@ -6,10 +6,10 @@
 
 .getClassifierPalette <- function(n_classes,
                                   pal_brewer = "none",
+                                  theme = NULL,
                                   defaultTrainColor = "#3366B2",
                                   defaultCvColor = "#46B233") {
-    base_colors <- c(defaultTrainColor, "#E54028", defaultCvColor, "#8A2BE2", "#FF8C00", "#C71585", "#008080", "#8B4513")
-    if (pal_brewer != "none") {
+    if (!is.null(pal_brewer) && pal_brewer != "none") {
         max_n <- switch(pal_brewer,
             "Accent" = 8, "Dark2" = 8, "Paired" = 12, "Pastel1" = 9,
             "Set1" = 9, "Set2" = 8, "Set3" = 12, 8)
@@ -18,11 +18,21 @@
         if (n_classes > max_n) {
             base_colors <- grDevices::colorRampPalette(base_colors)(n_classes)
         }
+        return(base_colors[seq_len(n_classes)])
     }
-    if (n_classes > length(base_colors)) {
-        return(grDevices::rainbow(n_classes))
+    pal_theme <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) {
+        theme$palette
+    } else {
+        "jmv"
     }
-    return(base_colors[1:n_classes])
+    jmvcore::colorPalette(n = max(1L, n_classes), pal = pal_theme, type = "fill")[seq_len(n_classes)]
+}
+
+.getClassifierLegendBg <- function(theme = NULL) {
+    if (!is.null(theme) && !is.null(theme$fill) && length(theme$fill) >= 1) {
+        return(theme$fill[1])
+    }
+    "white"
 }
 
 .renderClassifierRocPlot <- function(image,
@@ -43,7 +53,14 @@
     }
 
     if (is.null(mainTitle)) mainTitle <- tr("ROC curves")
-    if (is.null(kfoldLabel)) kfoldLabel <- tr("K-Fold CV (AUC =")
+    if (is.null(kfoldLabel)) kfoldLabel <- tr("K-Fold CV (AUC = {auc})")
+
+    format_auc_label <- function(template, auc_str) {
+        if (grepl("\\{auc\\}", template, perl = TRUE)) {
+            return(jmvcore::format(template, auc = auc_str))
+        }
+        paste0(template, " ", auc_str, ")")
+    }
 
     roc_data <- image$state
     if (is.null(roc_data)) {
@@ -79,6 +96,7 @@
         C <- if (!is.null(roc_data$C)) roc_data$C else if (!is.null(y_levels)) length(y_levels) else 2
 
         pal_brewer <- if (!is.null(options) && !is.null(options$palBrewer)) options$palBrewer else "none"
+        leg_bg <- .getClassifierLegendBg(theme)
 
         thres_pattern <- ifelse(is_pct, "%.2f (%.1f%%, %.1f%%)", "%.2f (%.3f, %.3f)")
         x_lab <- ifelse(is_pct, ifelse(legacy_axes, tr("100 - Specificity (%)"), tr("Specificity (%)")), ifelse(legacy_axes, tr("1 - Specificity"), tr("Specificity")))
@@ -96,15 +114,14 @@
             cv_y_bin <- if (!is.null(roc_data$cv_y)) as.numeric(roc_data$cv_y) else y_val_bin
 
             r_tr <- pROC::roc(y_val_bin, train_prob_bin, percent = is_pct, quiet = TRUE)
-            cols <- c(defaultTrainColor)
-            if (pal_brewer != "none") {
-                cols <- RColorBrewer::brewer.pal(n = 3, name = pal_brewer)
-            }
+            cols <- .getClassifierPalette(3L, pal_brewer = pal_brewer, theme = theme,
+                                          defaultTrainColor = defaultTrainColor,
+                                          defaultCvColor = defaultCvColor)
             active_cols <- c(cols[1])
             ltys <- c(1)         # Training is solid
             auc_tr_val <- as.numeric(pROC::auc(r_tr))
             auc_tr_str <- if (is_pct) paste0(round(auc_tr_val, 1), "%") else round(auc_tr_val, 3)
-            leg_labels <- c(paste0(tr("Training (AUC ="), " ", auc_tr_str, ")"))
+            leg_labels <- c(jmvcore::format(tr("Training (AUC = {auc})"), auc = auc_tr_str))
 
             p <- pROC::plot.roc(r_tr, col = cols[1],
                 main = mainTitle, cex.main = 1.3,
@@ -123,14 +140,11 @@
 
             if (partition == "holdout" && !is.null(val_prob_bin)) {
                 r_va <- pROC::roc(val_y_bin, val_prob_bin, percent = is_pct, quiet = TRUE)
-                if (pal_brewer == "none") {
-                    cols <- c(cols, "#E54028") # Holdout is Red
-                }
                 active_cols <- c(active_cols, cols[2])
                 ltys <- c(ltys, 1)         # Holdout is solid
                 auc_va_val <- as.numeric(pROC::auc(r_va))
                 auc_va_str <- if (is_pct) paste0(round(auc_va_val, 1), "%") else round(auc_va_val, 3)
-                leg_labels <- c(leg_labels, paste0(tr("Hold-out Validation (AUC ="), " ", auc_va_str, ")"))
+                leg_labels <- c(leg_labels, jmvcore::format(tr("Hold-out Validation (AUC = {auc})"), auc = auc_va_str))
 
                 pROC::plot.roc(r_va, col = cols[2],
                     percent = is_pct,
@@ -145,15 +159,12 @@
                 )
             } else if (partition %in% c("kfold", "repeated_kfold") && !is.null(cv_prob_bin)) {
                 r_cv <- pROC::roc(cv_y_bin, cv_prob_bin, percent = is_pct, quiet = TRUE)
-                if (pal_brewer == "none") {
-                    cols <- c(cols, defaultCvColor)
-                }
                 active_cols <- c(active_cols, cols[2])
                 ltys <- c(ltys, 2)         # CV is dashed
                 auc_cv_val <- as.numeric(pROC::auc(r_cv))
                 auc_cv_str <- if (is_pct) paste0(round(auc_cv_val, 1), "%") else round(auc_cv_val, 3)
-                lbl <- if (partition == "repeated_kfold") tr("Repeated Stratified CV (AUC =") else kfoldLabel
-                leg_labels <- c(leg_labels, paste0(lbl, " ", auc_cv_str, ")"))
+                lbl <- if (partition == "repeated_kfold") tr("Repeated Stratified CV (AUC = {auc})") else kfoldLabel
+                leg_labels <- c(leg_labels, format_auc_label(lbl, auc_cv_str))
 
                 pROC::plot.roc(r_cv, col = cols[2],
                     percent = is_pct,
@@ -171,14 +182,11 @@
                 oob_y <- if (!is.null(roc_data$oob_y)) as.numeric(roc_data$oob_y) else if (!is.null(val_y_bin)) val_y_bin else cv_y_bin
                 if (!is.null(oob_p) && !is.null(oob_y) && length(oob_p) > 0 && length(unique(oob_y)) >= 2) {
                     r_oob <- pROC::roc(oob_y, oob_p, percent = is_pct, quiet = TRUE)
-                    if (pal_brewer == "none") {
-                        cols <- c(cols, "#27AE60")
-                    }
                     active_cols <- c(active_cols, cols[2])
                     ltys <- c(ltys, 2)         # OOB is dashed
                     auc_oob_val <- as.numeric(pROC::auc(r_oob))
                     auc_oob_str <- if (is_pct) paste0(round(auc_oob_val, 1), "%") else round(auc_oob_val, 3)
-                    leg_labels <- c(leg_labels, paste0(tr("Out-of-Bag (AUC ="), " ", auc_oob_str, ")"))
+                    leg_labels <- c(leg_labels, jmvcore::format(tr("Out-of-Bag (AUC = {auc})"), auc = auc_oob_str))
 
                     pROC::plot.roc(r_oob, col = cols[2],
                         percent = is_pct,
@@ -197,7 +205,7 @@
             legend("bottomright",
                 cex = 1.1, lwd = 3, col = active_cols,
                 lty = ltys,
-                bg = "white", box.lwd = 1,
+                bg = leg_bg, box.lwd = 1,
                 legend = leg_labels
             )
 
@@ -207,7 +215,7 @@
             # ----------------------------------------------------
             y_val <- roc_data$y
             train_prob <- roc_data$train_prob
-            cols <- .getClassifierPalette(C, pal_brewer = pal_brewer,
+            cols <- .getClassifierPalette(C, pal_brewer = pal_brewer, theme = theme,
                                           defaultTrainColor = defaultTrainColor,
                                           defaultCvColor = defaultCvColor)
             leg_labels <- c()
@@ -233,7 +241,7 @@
                 r_tr <- pROC::roc(y_tr_c, prob_tr_c, percent = is_pct, quiet = TRUE)
                 auc_tr <- as.numeric(pROC::auc(r_tr))
                 auc_tr_str <- if (is_pct) paste0(round(auc_tr, 1), "%") else round(auc_tr, 3)
-                leg_labels <- c(leg_labels, paste0(lev, " (AUC = ", auc_tr_str, ")"))
+                leg_labels <- c(leg_labels, jmvcore::format(tr("{class} (AUC = {auc})"), class = lev, auc = auc_tr_str))
 
                 p <- pROC::plot.roc(r_tr, col = cols[c],
                     main = tr("Combined ROC - Training"), cex.main = 1.3,
@@ -253,7 +261,7 @@
 
             legend("bottomright",
                 cex = 1.1, lwd = 3, col = cols,
-                bg = "white", box.lwd = 1,
+                bg = leg_bg, box.lwd = 1,
                 legend = leg_labels
             )
 
@@ -266,7 +274,7 @@
             cv_prob <- roc_data$cv_prob
             cv_y <- roc_data$cv_y
 
-            cols <- .getClassifierPalette(C, pal_brewer = pal_brewer,
+            cols <- .getClassifierPalette(C, pal_brewer = pal_brewer, theme = theme,
                                           defaultTrainColor = defaultTrainColor,
                                           defaultCvColor = defaultCvColor)
             leg_labels <- c()
@@ -295,7 +303,7 @@
                     r_va <- pROC::roc(y_va_c, prob_va_c, percent = is_pct, quiet = TRUE)
                     auc_va <- as.numeric(pROC::auc(r_va))
                     auc_va_str <- if (is_pct) paste0(round(auc_va, 1), "%") else round(auc_va, 3)
-                    leg_labels <- c(leg_labels, paste0(lev, " (AUC = ", auc_va_str, ")"))
+                    leg_labels <- c(leg_labels, jmvcore::format(tr("{class} (AUC = {auc})"), class = lev, auc = auc_va_str))
 
                     p <- pROC::plot.roc(r_va, col = cols[c],
                         main = plot_title, cex.main = 1.3,
@@ -331,7 +339,7 @@
                     r_cv <- pROC::roc(y_cv_c, prob_cv_c, percent = is_pct, quiet = TRUE)
                     auc_cv <- as.numeric(pROC::auc(r_cv))
                     auc_cv_str <- if (is_pct) paste0(round(auc_cv, 1), "%") else round(auc_cv, 3)
-                    leg_labels <- c(leg_labels, paste0(lev, " (AUC = ", auc_cv_str, ")"))
+                    leg_labels <- c(leg_labels, jmvcore::format(tr("{class} (AUC = {auc})"), class = lev, auc = auc_cv_str))
 
                     p <- pROC::plot.roc(r_cv, col = cols[c],
                         main = plot_title, cex.main = 1.3,
@@ -354,7 +362,7 @@
                 legend("bottomright",
                     cex = 1.1, lwd = 3, col = cols[1:length(leg_labels)],
                     lty = lty_val,
-                    bg = "white", box.lwd = 1,
+                    bg = leg_bg, box.lwd = 1,
                     legend = leg_labels
                 )
             }
@@ -373,15 +381,14 @@
             title_text <- jmvcore::format(tr("ROC Analysis for {class}"), class = class_name)
 
             r_tr <- pROC::roc(y_val_bin, train_prob_bin, percent = is_pct, quiet = TRUE)
-            cols <- c(defaultTrainColor)
-            if (pal_brewer != "none") {
-                cols <- RColorBrewer::brewer.pal(n = 3, name = pal_brewer)
-            }
+            cols <- .getClassifierPalette(3L, pal_brewer = pal_brewer, theme = theme,
+                                          defaultTrainColor = defaultTrainColor,
+                                          defaultCvColor = defaultCvColor)
             active_cols <- c(cols[1])
             ltys <- c(1)         # Training is solid
             auc_tr_val <- as.numeric(pROC::auc(r_tr))
             auc_tr_str <- if (is_pct) paste0(round(auc_tr_val, 1), "%") else round(auc_tr_val, 3)
-            leg_labels <- c(paste0(tr("Training (AUC ="), " ", auc_tr_str, ")"))
+            leg_labels <- c(jmvcore::format(tr("Training (AUC = {auc})"), auc = auc_tr_str))
 
             p <- pROC::plot.roc(r_tr, col = cols[1],
                 main = title_text, cex.main = 1.3,
@@ -400,14 +407,11 @@
 
             if (partition == "holdout" && !is.null(val_prob_bin)) {
                 r_va <- pROC::roc(val_y_bin, val_prob_bin, percent = is_pct, quiet = TRUE)
-                if (pal_brewer == "none") {
-                    cols <- c(cols, "#E54028") # Holdout is Red
-                }
                 active_cols <- c(active_cols, cols[2])
                 ltys <- c(ltys, 1)         # Holdout is solid
                 auc_va_val <- as.numeric(pROC::auc(r_va))
                 auc_va_str <- if (is_pct) paste0(round(auc_va_val, 1), "%") else round(auc_va_val, 3)
-                leg_labels <- c(leg_labels, paste0(tr("Hold-out Validation (AUC ="), " ", auc_va_str, ")"))
+                leg_labels <- c(leg_labels, jmvcore::format(tr("Hold-out Validation (AUC = {auc})"), auc = auc_va_str))
 
                 pROC::plot.roc(r_va, col = cols[2],
                     percent = is_pct,
@@ -422,15 +426,12 @@
                 )
             } else if (partition %in% c("kfold", "repeated_kfold") && !is.null(cv_prob_bin)) {
                 r_cv <- pROC::roc(cv_y_bin, cv_prob_bin, percent = is_pct, quiet = TRUE)
-                if (pal_brewer == "none") {
-                    cols <- c(cols, defaultCvColor)
-                }
                 active_cols <- c(active_cols, cols[2])
                 ltys <- c(ltys, 2)         # CV is dashed
                 auc_cv_val <- as.numeric(pROC::auc(r_cv))
                 auc_cv_str <- if (is_pct) paste0(round(auc_cv_val, 1), "%") else round(auc_cv_val, 3)
-                lbl <- if (partition == "repeated_kfold") tr("Repeated Stratified CV (AUC =") else kfoldLabel
-                leg_labels <- c(leg_labels, paste0(lbl, " ", auc_cv_str, ")"))
+                lbl <- if (partition == "repeated_kfold") tr("Repeated Stratified CV (AUC = {auc})") else kfoldLabel
+                leg_labels <- c(leg_labels, format_auc_label(lbl, auc_cv_str))
 
                 pROC::plot.roc(r_cv, col = cols[2],
                     percent = is_pct,
@@ -448,14 +449,11 @@
                 oob_y <- if (!is.null(roc_data$oob_y)) as.numeric(roc_data$oob_y) else if (!is.null(val_y_bin)) val_y_bin else cv_y_bin
                 if (!is.null(oob_p) && !is.null(oob_y) && length(oob_p) > 0 && length(unique(oob_y)) >= 2) {
                     r_oob <- pROC::roc(oob_y, oob_p, percent = is_pct, quiet = TRUE)
-                    if (pal_brewer == "none") {
-                        cols <- c(cols, "#27AE60")
-                    }
                     active_cols <- c(active_cols, cols[2])
                     ltys <- c(ltys, 2)
                     auc_oob_val <- as.numeric(pROC::auc(r_oob))
                     auc_oob_str <- if (is_pct) paste0(round(auc_oob_val, 1), "%") else round(auc_oob_val, 3)
-                    leg_labels <- c(leg_labels, paste0(tr("Out-of-Bag (AUC ="), " ", auc_oob_str, ")"))
+                    leg_labels <- c(leg_labels, jmvcore::format(tr("Out-of-Bag (AUC = {auc})"), auc = auc_oob_str))
 
                     pROC::plot.roc(r_oob, col = cols[2],
                         percent = is_pct,
@@ -474,14 +472,11 @@
             legend("bottomright",
                 cex = 1.1, lwd = 3, col = active_cols,
                 lty = ltys,
-                bg = "white", box.lwd = 1,
+                bg = leg_bg, box.lwd = 1,
                 legend = leg_labels
             )
         }
 
-        if (exists("p") && !is.null(p)) {
-            print(p)
-        }
         return(TRUE)
     }, error = function(e) {
         stop(paste0("Classifier ROC plot rendering failed: ", e$message))

@@ -8,7 +8,7 @@ items:
     - name: instructions
       title: Instructions
       type: Html
-      visible: true
+      visible: false
 
     - name: tab1
       title: Baseline Characteristics Table
@@ -30,10 +30,8 @@ items:
           - showTestName
           - showStat
           - padjust
+          - ordTest
           - showSmd
-          - decMark
-          - digits
-          - pDigits
       columns:
           - name: var
             title: Characteristic
@@ -56,7 +54,6 @@ items:
           - group
           - normAlpha
           - varEqual
-          - digits
       columns:
           - name: var
             title: Variable
@@ -88,7 +85,7 @@ items:
             title: Kurtosis
             type: number
           - name: sw_w
-            title: Shapiro–Wilk W
+            title: Shapiro-Wilk W
             type: number
           - name: sw_p
             title: p (SW)
@@ -97,14 +94,6 @@ items:
           - name: decision
             title: Distribution Assessment
             type: text
-
-    - name: postHocNotice
-      title: Pairwise Post-Hoc Comparisons
-      type: Html
-      visible: false
-      clearWith:
-          - group
-          - showPostHoc
 
     - name: postHoc
       title: Pairwise Post-Hoc Comparisons
@@ -117,9 +106,6 @@ items:
           - normAlpha
           - postHocMethod
           - flag
-          - decMark
-          - digits
-          - pDigits
       columns:
           - name: var
             title: Variable
@@ -159,11 +145,17 @@ items:
               - method
               - postHocMethod
               - showPostHoc
+              - pctType
               - plotType
               - plotTypeCont
               - plotTypeCat
+              - plotCatLabels
               - plotScope
               - plotRemoveOutliers
               - plotSignif
               - plotVars
+              - catTest
+              - ordTest
+              - normAlpha
+              - varEqual
 ...

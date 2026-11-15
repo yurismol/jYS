@@ -33,6 +33,7 @@ children:
         name: method
       - type: ComboBox
         name: statFormatCont
+        enable: (method:auto)
       - type: ComboBox
         name: statFormatCat
       - type: ComboBox
@@ -62,10 +63,13 @@ children:
       - type: ComboBox
         name: catTest
       - type: ComboBox
+        name: ordTest
+      - type: ComboBox
         name: varEqual
       - type: TextBox
         name: normAlpha
         format: number
+        enable: (method:auto)
 
   - type: CollapseBox
     label: Advanced Tables & Post-Hoc
@@ -94,6 +98,9 @@ children:
             enable: (showPlot)
           - type: ComboBox
             name: plotTypeCat
+            enable: (showPlot)
+          - type: CheckBox
+            name: plotCatLabels
             enable: (showPlot)
           - type: ComboBox
             name: plotScope

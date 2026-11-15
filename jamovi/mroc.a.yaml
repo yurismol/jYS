@@ -50,13 +50,13 @@ options:
       options:
         - title: None
           name:  none
-        - title: Youden Best
+        - title: Youden optimal cut-off
           name:  bestY
-        - title: Youden Best (Sp, Se)
+        - title: Youden optimal cut-off (Sp, Se)
           name:  bssY
-        - title: Closest Best
+        - title: Closest to (0, 1) cut-off
           name:  bestC
-        - title: Closest Best (Sp, Se)
+        - title: Closest to (0, 1) cut-off (Sp, Se)
           name:  bssC
       default: bssY
 
@@ -174,5 +174,5 @@ options:
           name:  Set2
         - title: Set3
           name:  Set3
-      default: Dark2
+      default: none
 ...

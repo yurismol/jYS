@@ -106,8 +106,8 @@ mMFClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
           if (self$options$compinres) dat <- jmvcore::select(dat, c(self$options$learnvar, self$options$imputevar))
           else dat <- jmvcore::select(dat, self$options$imputevar)
 
-          #fill <- jmvcore::colorPalette(n=2, theme$palette, type="fill")
-          fill <- jmvcore::colorPalette(n=2, "Set1", type="fill")
+          pal_theme <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
+          fill <- jmvcore::colorPalette(n=2, pal_theme, type="fill")
           if (self$options$npat>0) {
             p <- ggmice::plot_pattern(data=dat, square=TRUE, rotate=TRUE,
 		npat=self$options$npat)
@@ -121,8 +121,12 @@ mMFClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 			)
           p$labels$x <- .("Number of missing entries per variable")
           p$labels$y <- .("Pattern frequency")
+          if (!is.null(p$scales) && !is.null(p$scales$scales)) {
+              p$scales$scales <- Filter(function(s) !("fill" %in% s$aesthetics), p$scales$scales)
+          }
           p <- p +
 		ggplot2::scale_fill_manual(values=fill, labels=c(.("missing"), .("Observed"))) +
+		ggtheme[[1]] +
 		ggplot2::theme(text=ggplot2::element_text(size=ggtheme[[1]]$text$size))
 	  if (self$options$anghead) {
 		p <- p + ggplot2::theme(axis.text.x = ggplot2::element_text(angle=0, hjust=0))

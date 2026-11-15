@@ -218,7 +218,7 @@ mMFResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                     `type`="number"),
                                 list(
                                     `name`="df", 
-                                    `title`="Degree of Freedom (df)", 
+                                    `title`="Degrees of Freedom (df)", 
                                     `type`="integer"),
                                 list(
                                     `name`="mpat", 

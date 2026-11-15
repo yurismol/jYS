@@ -118,6 +118,8 @@ options:
       title: Qualitative Palette
       type: List
       options:
+        - title: None
+          name:  none
         - title: Dark2
           name:  Dark2
         - title: Set1
@@ -130,5 +132,5 @@ options:
           name:  Paired
         - title: Accent
           name:  Accent
-      default: Dark2
+      default: none
 ...

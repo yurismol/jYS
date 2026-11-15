@@ -2,7 +2,7 @@
 name:  mSTAB
 title: Stability Analysis (ICH Q1E)
 jrs:   '1.1'
-refs: [jys, ichq1e, chow2014, capen2018, quinlan2013, waterman2005, waterman2007, connors1986, zahn2006]
+refs: [jys, ichq1e, chow2014, capen2018, quinlan2013, connors1986, zahn2006]
 
 items:
     - name: instructions
@@ -95,16 +95,16 @@ items:
           - detailAttr
       columns:
           - name: param
-            title: Study & Regulatory Evaluation Parameter
+            title: Parameter
             type: text
           - name: source
-            title: Parameter Category / Source
+            title: Source
             type: text
           - name: value
-            title: Reported Value / Assessment
+            title: Result
             type: text
           - name: guideline
-            title: ICH Q1E Reference & Regulatory Criteria
+            title: ICH Q1E Basis
             type: text
 
     - name: shelfTable
@@ -337,8 +337,11 @@ items:
             title: Statistic / Value
             type: number
           - name: df
-            title: df / Parameter
-            type: text
+            title: df1 / N
+            type: integer
+          - name: df2
+            title: df2
+            type: integer
           - name: p
             title: p
             type: number
@@ -811,6 +814,7 @@ items:
       title: Arrhenius Accelerated Stability Recalculation Table
       type: Table
       visible: (showArrh)
+      refs: [waterman2005, waterman2007]
       clearWith:
           - dep
           - time
@@ -827,6 +831,20 @@ items:
           - specType
           - trans
           - studyDuration
+          - arrhDataCondition
+          - storageCond
+          - accelResult
+          - intermedResult
+          - supportingData
+          - littleChange
+          - alphaPool
+          - confLevel
+          - modelChoice
+          - factors
+          - dep2
+          - dep3
+          - dep4
+          - dep5
       columns:
           - name: zone
             title: Storage Condition / Climatic Zone
@@ -870,6 +888,20 @@ items:
           - specType
           - trans
           - studyDuration
+          - arrhDataCondition
+          - storageCond
+          - accelResult
+          - intermedResult
+          - supportingData
+          - littleChange
+          - alphaPool
+          - confLevel
+          - modelChoice
+          - factors
+          - dep2
+          - dep3
+          - dep4
+          - dep5
       columns:
           - name: ea
             title: Assumed Ea (kJ/mol)
@@ -898,6 +930,20 @@ items:
           - usl
           - specType
           - trans
+          - arrhDataCondition
+          - storageCond
+          - accelResult
+          - intermedResult
+          - supportingData
+          - littleChange
+          - alphaPool
+          - confLevel
+          - modelChoice
+          - factors
+          - dep2
+          - dep3
+          - dep4
+          - dep5
       columns:
           - name: param
             title: Kinetic Parameter
@@ -947,6 +993,20 @@ items:
           - usl
           - specType
           - trans
+          - arrhDataCondition
+          - storageCond
+          - accelResult
+          - intermedResult
+          - supportingData
+          - littleChange
+          - alphaPool
+          - confLevel
+          - modelChoice
+          - factors
+          - dep2
+          - dep3
+          - dep4
+          - dep5
 
     - name: arrhTrajPlot
       title: Projected Degradation Trajectories Across Temperatures Plot
@@ -971,4 +1031,18 @@ items:
           - usl
           - specType
           - trans
+          - arrhDataCondition
+          - storageCond
+          - accelResult
+          - intermedResult
+          - supportingData
+          - littleChange
+          - alphaPool
+          - confLevel
+          - modelChoice
+          - factors
+          - dep2
+          - dep3
+          - dep4
+          - dep5
 ...

@@ -242,9 +242,25 @@ mMOUTClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
         },
 
+        .getPlotThemeInfo = function(theme, ggtheme) {
+            fg_col <- if (!is.null(theme) && !is.null(theme$color) && length(theme$color) >= 1L) theme$color[1] else "#333333"
+            pal_name <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
+            ggtheme_obj <- if (is.null(ggtheme)) {
+                ggplot2::theme_bw()
+            } else if (is.list(ggtheme) && !inherits(ggtheme, "theme")) {
+                ggtheme[[1]]
+            } else {
+                ggtheme
+            }
+            list(fg = fg_col, pal = pal_name, ggtheme = ggtheme_obj)
+        },
+
         .plotDD = function(image, ggtheme, theme, ...) {
             state <- image$state
             if (is.null(state)) return(FALSE)
+
+            tinfo <- private$.getPlotThemeInfo(theme, ggtheme)
+            pal_cols <- jmvcore::colorPalette(4L, pal = tinfo$pal, type = "fill")
 
             plot_df <- data.frame()
             cutoff_df <- data.frame()
@@ -298,10 +314,10 @@ mMOUTClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             p <- ggplot2::ggplot(plot_df, ggplot2::aes(x = Classic, y = Robust)) +
                 ggplot2::geom_point(ggplot2::aes(color = Class, shape = Class), size = 2.5, alpha = 0.8) +
-                ggplot2::geom_abline(slope = 1, intercept = 0, linetype = "dotted", color = "gray50")
+                ggplot2::geom_abline(slope = 1, intercept = 0, linetype = "dotted", color = tinfo$fg, alpha = 0.5)
 
-            p <- p + ggplot2::geom_hline(ggplot2::aes(yintercept = Cutoff), data = cutoff_df, linetype = "dashed", color = "red", alpha = 0.7) +
-                     ggplot2::geom_vline(ggplot2::aes(xintercept = Cutoff), data = cutoff_df, linetype = "dashed", color = "red", alpha = 0.7)
+            p <- p + ggplot2::geom_hline(ggplot2::aes(yintercept = Cutoff), data = cutoff_df, linetype = "dashed", color = pal_cols[4], alpha = 0.7) +
+                     ggplot2::geom_vline(ggplot2::aes(xintercept = Cutoff), data = cutoff_df, linetype = "dashed", color = pal_cols[4], alpha = 0.7)
 
             outliers_df <- plot_df[plot_df$Class != lbl_normal, ]
             if (nrow(outliers_df) > 0) {
@@ -309,7 +325,7 @@ mMOUTClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     ggplot2::aes(label = Label),
                     data = outliers_df,
                     size = 3,
-                    color = "black",
+                    color = tinfo$fg,
                     box.padding = 0.3,
                     point.padding = 0.3,
                     max.overlaps = 20
@@ -317,7 +333,7 @@ mMOUTClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
 
             color_vals <- stats::setNames(
-                c("#377eb8", "#ff7f00", "#984ea3", "#e41a1c"),
+                pal_cols,
                 c(lbl_normal, lbl_classic_out, lbl_robust_out, lbl_both_out)
             )
             shape_vals <- stats::setNames(
@@ -325,31 +341,27 @@ mMOUTClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 c(lbl_normal, lbl_classic_out, lbl_robust_out, lbl_both_out)
             )
 
-            p <- p + ggplot2::scale_color_manual(values = color_vals) +
-                     ggplot2::scale_shape_manual(values = shape_vals)
-
             has_group <- any(plot_df$Group != "")
             if (has_group) {
                 p <- p + ggplot2::facet_wrap(~ Group)
             }
 
-            p <- p + ggplot2::labs(
-                title = .("Distance-Distance Plot"),
-                x = .("Classical Squared Mahalanobis Distance"),
-                y = .("Robust Squared Mahalanobis Distance"),
-                color = NULL,
-                shape = NULL
-            ) +
-            ggplot2::theme_bw() +
-            ggplot2::theme(
-                plot.title = ggplot2::element_text(face = "bold", size = 12, hjust = 0.5),
-                panel.grid.major = ggplot2::element_line(linetype = "dashed", color = "#e0e0e0"),
-                panel.grid.minor = ggplot2::element_blank(),
-                legend.position = "bottom"
-            )
+            p <- p +
+                ggplot2::scale_color_manual(values = color_vals) +
+                ggplot2::scale_shape_manual(values = shape_vals) +
+                ggplot2::labs(
+                    title = .("Distance-Distance Plot"),
+                    x = .("Classical Squared Mahalanobis Distance"),
+                    y = .("Robust Squared Mahalanobis Distance"),
+                    color = NULL,
+                    shape = NULL
+                ) +
+                tinfo$ggtheme +
+                ggplot2::theme(
+                    plot.title = ggplot2::element_text(face = "bold", size = 12, hjust = 0.5),
+                    legend.position = "bottom"
+                )
 
-            p <- p + ggtheme
-            p <- p + ggplot2::theme(legend.position = "bottom")
             print(p)
             return(TRUE)
         },
@@ -357,6 +369,9 @@ mMOUTClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         .plotQQ = function(image, ggtheme, theme, ...) {
             state <- image$state
             if (is.null(state)) return(FALSE)
+
+            tinfo <- private$.getPlotThemeInfo(theme, ggtheme)
+            pal_cols <- jmvcore::colorPalette(2L, pal = tinfo$pal, type = "fill")
 
             plot_df <- data.frame()
             cutoff_df <- data.frame()
@@ -407,9 +422,9 @@ mMOUTClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             p <- ggplot2::ggplot(plot_df, ggplot2::aes(x = Theoretical, y = Empirical)) +
                 ggplot2::geom_point(ggplot2::aes(color = Class, shape = Class), size = 2.5, alpha = 0.8) +
-                ggplot2::geom_abline(slope = 1, intercept = 0, linetype = "dotted", color = "gray50")
+                ggplot2::geom_abline(slope = 1, intercept = 0, linetype = "dotted", color = tinfo$fg, alpha = 0.5)
 
-            p <- p + ggplot2::geom_hline(ggplot2::aes(yintercept = Cutoff), data = cutoff_df, linetype = "dashed", color = "red", alpha = 0.7)
+            p <- p + ggplot2::geom_hline(ggplot2::aes(yintercept = Cutoff), data = cutoff_df, linetype = "dashed", color = pal_cols[2], alpha = 0.7)
 
             outliers_df <- plot_df[plot_df$Class == lbl_outlier, ]
             if (nrow(outliers_df) > 0) {
@@ -417,7 +432,7 @@ mMOUTClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     ggplot2::aes(label = Label),
                     data = outliers_df,
                     size = 3,
-                    color = "black",
+                    color = tinfo$fg,
                     box.padding = 0.3,
                     point.padding = 0.3,
                     max.overlaps = 20
@@ -425,7 +440,7 @@ mMOUTClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
 
             color_vals <- stats::setNames(
-                c("#377eb8", "#e41a1c"),
+                pal_cols,
                 c(lbl_normal, lbl_outlier)
             )
             shape_vals <- stats::setNames(
@@ -433,32 +448,28 @@ mMOUTClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 c(lbl_normal, lbl_outlier)
             )
 
-            p <- p + ggplot2::scale_color_manual(values = color_vals) +
-                     ggplot2::scale_shape_manual(values = shape_vals)
-
             has_group <- any(plot_df$Group != "")
             if (has_group) {
                 p <- p + ggplot2::facet_wrap(~ Group)
             }
 
             method_label <- if (self$options$method == "robust") .("Robust") else .("Classical")
-            p <- p + ggplot2::labs(
-                title = jmvcore::format(.("Chi-Square Q-Q Plot ({method})"), method = method_label),
-                x = .("Theoretical Chi-Square Quantiles"),
-                y = .("Empirical Squared Mahalanobis Distances"),
-                color = NULL,
-                shape = NULL
-            ) +
-            ggplot2::theme_bw() +
-            ggplot2::theme(
-                plot.title = ggplot2::element_text(face = "bold", size = 12, hjust = 0.5),
-                panel.grid.major = ggplot2::element_line(linetype = "dashed", color = "#e0e0e0"),
-                panel.grid.minor = ggplot2::element_blank(),
-                legend.position = "bottom"
-            )
+            p <- p +
+                ggplot2::scale_color_manual(values = color_vals) +
+                ggplot2::scale_shape_manual(values = shape_vals) +
+                ggplot2::labs(
+                    title = jmvcore::format(.("Chi-Square Q-Q Plot ({method})"), method = method_label),
+                    x = .("Theoretical Chi-Square Quantiles"),
+                    y = .("Empirical Squared Mahalanobis Distances"),
+                    color = NULL,
+                    shape = NULL
+                ) +
+                tinfo$ggtheme +
+                ggplot2::theme(
+                    plot.title = ggplot2::element_text(face = "bold", size = 12, hjust = 0.5),
+                    legend.position = "bottom"
+                )
 
-            p <- p + ggtheme
-            p <- p + ggplot2::theme(legend.position = "bottom")
             print(p)
             return(TRUE)
         }

@@ -54,7 +54,7 @@ options:
       default: independent
 
     - name: es
-      title: "Minimally-interesting effect size"
+      title: "Minimally interesting effect size"
       type: Number
       min: 0.01
       default: .5
@@ -73,7 +73,7 @@ options:
       default: 30
 
     - name: alt
-      title: Tails
+      title: Alternative hypothesis (tails)
       type: List
       options:
         - "two.sided"

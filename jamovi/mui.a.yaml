@@ -58,28 +58,28 @@ options:
       default: TGR
 
     - name: minSe
-      title: Sensitivity outside UI >
+      title: Minimum sensitivity outside UI
       type: Number
       min: 75
       max: 99
       default: 90
 
     - name: minSp
-      title: Specificity outside UI >
+      title: Minimum specificity outside UI
       type: Number
       min: 75
       max: 99
       default: 90
 
     - name: uiSe
-      title: Sensitivity inside UI <
+      title: Maximum sensitivity inside UI
       type: Number
       min: 51
       max: 80
       default: 55
 
     - name: uiSp
-      title: Specificity inside UI <
+      title: Maximum specificity inside UI
       type: Number
       min: 51
       max: 80

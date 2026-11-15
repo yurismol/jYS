@@ -93,12 +93,12 @@ options:
         - factor
 
     - name: showKm
-      title: Kaplan–Meier estimation
+      title: Kaplan-Meier estimation
       type: Bool
       default: true
 
     - name: kmPlot
-      title: Kaplan–Meier survival plot
+      title: Kaplan-Meier survival plot
       type: Bool
       default: true
 
@@ -214,7 +214,7 @@ options:
       default: true
 
     - name: showCifPlot
-      title: Cumulative incidence curves (Aalen–Johansen)
+      title: Cumulative incidence curves (Aalen-Johansen)
       type: Bool
       default: true
 
@@ -229,7 +229,7 @@ options:
       default: true
 
     - name: showFineGray
-      title: Fine–Gray subdistribution hazard model
+      title: Fine-Gray subdistribution hazard model
       type: Bool
       default: false
 
@@ -289,5 +289,5 @@ options:
           name:  Set2
         - title: Set3
           name:  Set3
-      default: Dark2
+      default: none
 ...

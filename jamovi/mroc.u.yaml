@@ -37,33 +37,13 @@ children:
             name: sepROC
             enable: (!splitROC && {return ui['groups'].value()!==null;})
   - type: CollapseBox
-    label: ROC graphs
+    label: ROC statistics & cut-offs
     collapsed: false
     stretchFactor: 1
     children:
       - type: CheckBox
         name: showTable
         label: ROC table
-      - type: ComboBox
-        name: palBrewer
-      - type: CheckBox
-        name: splitROC
-        enable: (!sepROC)
-      - type: CheckBox
-        name: perc
-      - type: TextBox
-        name: lwd
-        format: number
-      - type: CheckBox
-        name: dotline
-        children:
-          - type: CheckBox
-            name: BW
-            enable: (dotline)
-      - type: CheckBox
-        name: legacy
-      - type: CheckBox
-        name: polygon
       - type: ComboBox
         name: theBest
       - type: CheckBox
@@ -79,13 +59,38 @@ children:
           - type: CheckBox
             name: ciMark
             enable: (ciAUC && {return ui['theBest'].value()!=="none";})
-      - type: CheckBox
-        name: direction
-      - type: CheckBox
-        name: legBox
-        enable: (!polygon)
       - type: ComboBox
         name: cmpDeLong
       - type: CheckBox
         name: mAst
         enable: ({return ui['cmpDeLong'].value()!=="none";})
+  - type: CollapseBox
+    label: Plot appearance
+    collapsed: false
+    stretchFactor: 1
+    children:
+      - type: CheckBox
+        name: splitROC
+        enable: (!sepROC)
+      - type: CheckBox
+        name: perc
+      - type: CheckBox
+        name: direction
+      - type: ComboBox
+        name: palBrewer
+      - type: TextBox
+        name: lwd
+        format: number
+      - type: CheckBox
+        name: dotline
+        children:
+          - type: CheckBox
+            name: BW
+            enable: (dotline)
+      - type: CheckBox
+        name: legacy
+      - type: CheckBox
+        name: polygon
+      - type: CheckBox
+        name: legBox
+        enable: (!polygon)

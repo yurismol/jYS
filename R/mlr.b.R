@@ -13,76 +13,6 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         
         .run = function() {
             private$.step_fallback <- FALSE
-            dep <- self$options$dep
-            covs <- self$options$covs
-            factors <- self$options$factors
-            
-            if (is.null(dep) || (length(covs) == 0 && length(factors) == 0)) {
-                return()
-            }
-            
-            # Prepare Data
-            data_vars <- c(dep, covs, factors)
-            
-            # Restrict dataset by group
-            dat <- self$data
-            subs <- ""
-            if (!is.null(self$options$group) && !is.null(self$options$selgroup) && self$options$selgroup != "") {
-                subs <- paste(self$options$group, " == \"", self$options$selgroup, "\"", sep="")
-                notice <- jmvcore::Notice$new(self$options, name='.filter',
-                    type=jmvcore::NoticeType$INFO,
-                    content=jmvcore::format(.("Dataset restricted to group: {g}"), g=subs))
-                self$results$insert(1, notice)
-                dat <- dat[dat[[self$options$group]] == self$options$selgroup, , drop=FALSE]
-            }
-            
-            clean_data <- na.omit(dat[, data_vars, drop=FALSE])
-            
-            if (nrow(clean_data) < 15) {
-                jmvcore::reject(.("The dataset has too few complete cases to perform logistic regression (minimum 15 cases required)."))
-            }
-            
-            y <- droplevels(as.factor(clean_data[[dep]]))
-            y_levels <- levels(y)
-            
-            refLevel <- self$options$refLevel
-            if (!is.null(refLevel) && refLevel != "" && refLevel %in% y_levels) {
-                y <- relevel(y, ref = refLevel)
-                y_levels <- levels(y)
-            }
-            
-            num_levels <- length(y_levels)
-            
-            if (num_levels < 2) {
-                jmvcore::reject(.("Dependent variable must have at least two levels."))
-            }
-            
-            is_multinomial <- num_levels > 2
-            
-            if (!is_multinomial) {
-                pos_class_label <- y_levels[2]
-                neg_class_label <- y_levels[1]
-                y_num <- ifelse(y == pos_class_label, 1, 0)
-                y_target <- y_num
-            } else {
-                pos_class_label <- NULL
-                neg_class_label <- y_levels[1]
-                y_target <- y
-            }
-            
-            # Build full model matrix X (intercept column dropped)
-            formula_str <- jmvcore::composeFormula(NULL, c(covs, factors))
-            X_all <- model.matrix(as.formula(formula_str), data = clean_data)
-            assign_attr <- attr(X_all, 'assign')[-1]
-            X_all <- X_all[, -1, drop = FALSE] # Drop intercept
-            attr(X_all, 'assign') <- assign_attr
-            colnames(X_all) <- gsub("^`|`$", "", colnames(X_all)) # Clean backticks
-            
-            method <- self$options$method
-            alpha <- ifelse(method == "elastic", as.numeric(self$options$elastic_alpha), 1.0)
-            lasso_choice <- self$options$lasso_penalty
-            
-            # Save RNG state and set seed before feature selection
             old_seed <- if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) get(".Random.seed", envir = .GlobalEnv, inherits = FALSE) else NULL
             has_old_seed <- !is.null(old_seed)
             on.exit({
@@ -92,833 +22,812 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     rm(".Random.seed", envir = .GlobalEnv)
                 }
             }, add = TRUE)
-            set.seed(self$options$seed)
-            
-            # Perform Feature Selection on Full Dataset
-            selected_features <- private$.select_active_features(
-                X = X_all,
-                y = y_target,
-                clean_data = clean_data,
+
+            ctx <- private$.prepareLmrContext()
+            if (is.null(ctx)) return()
+
+            full_res <- private$.fitFullLmrModel(ctx)
+            val_res <- private$.runLmrValidation(ctx)
+
+            private$.populate_info_table(
+                method = ctx$method,
+                alpha = ctx$alpha,
+                lasso_choice = ctx$lasso_choice,
+                partition = ctx$partition,
+                val_split = ctx$val_split * 100,
+                cv_folds = ctx$cv_folds,
+                cv_repeats = ctx$cv_repeats,
+                train_acc = full_res$train_acc,
+                train_auc = full_res$train_auc,
+                val_acc = val_res$val_acc,
+                val_auc = val_res$val_auc,
+                cv_acc = val_res$cv_acc,
+                cv_auc = val_res$cv_auc,
+                X_selected = full_res$X_selected,
+                covs = ctx$covs,
+                factors = ctx$factors,
+                ref_level = ctx$y_levels[1],
+                is_multinomial = ctx$is_multinomial
+            )
+
+            private$.saveLmrPredictions(ctx, full_res)
+            private$.populateLmrRiskStrat(ctx, full_res)
+            private$.populateLmrMisclassified(ctx, full_res)
+            private$.populateLmrRoc(ctx, full_res, val_res)
+        },
+
+        .lmrPredictions = function(prob) {
+            ifelse(prob >= 0.5, 1, 0)
+        },
+
+        .lmrAccuracy = function(pred, target) {
+            mean(pred == target) * 100
+        },
+
+        .prepareLmrContext = function() {
+            dep <- self$options$dep
+            covs <- self$options$covs
+            factors <- self$options$factors
+
+            if (is.null(dep) || (length(covs) == 0 && length(factors) == 0)) {
+                return(NULL)
+            }
+
+            data_vars <- c(dep, covs, factors)
+            dat <- self$data
+            if (!is.null(self$options$group) && !is.null(self$options$selgroup) && self$options$selgroup != "") {
+                subs <- paste(self$options$group, " == \"", self$options$selgroup, "\"", sep="")
+                notice <- jmvcore::Notice$new(self$options, name='.filter',
+                    type=jmvcore::NoticeType$INFO,
+                    content=jmvcore::format(.("Dataset restricted to group: {g}"), g=subs))
+                self$results$insert(1, notice)
+                dat <- dat[dat[[self$options$group]] == self$options$selgroup, , drop=FALSE]
+            }
+
+            clean_data <- na.omit(dat[, data_vars, drop=FALSE])
+            if (nrow(clean_data) < 15) {
+                jmvcore::reject(.("The dataset has too few complete cases to perform logistic regression (minimum 15 cases required)."))
+            }
+
+            y <- droplevels(as.factor(clean_data[[dep]]))
+            y_levels <- levels(y)
+            refLevel <- self$options$refLevel
+            if (!is.null(refLevel) && refLevel != "" && refLevel %in% y_levels) {
+                y <- relevel(y, ref = refLevel)
+                y_levels <- levels(y)
+            }
+
+            num_levels <- length(y_levels)
+            if (num_levels < 2) {
+                jmvcore::reject(.("Dependent variable must have at least two levels."))
+            }
+
+            is_multinomial <- num_levels > 2
+            if (!is_multinomial) {
+                pos_class_label <- y_levels[2]
+                neg_class_label <- y_levels[1]
+                y_num <- ifelse(y == pos_class_label, 1, 0)
+                y_target <- y_num
+            } else {
+                pos_class_label <- NULL
+                neg_class_label <- y_levels[1]
+                y_num <- NULL
+                y_target <- y
+            }
+
+            formula_str <- jmvcore::composeFormula(NULL, c(covs, factors))
+            X_all <- model.matrix(as.formula(formula_str), data = clean_data)
+            assign_attr <- attr(X_all, 'assign')[-1]
+            X_all <- X_all[, -1, drop = FALSE]
+            attr(X_all, 'assign') <- assign_attr
+            colnames(X_all) <- gsub("^`|`$", "", colnames(X_all))
+
+            method <- self$options$method
+            list(
                 dep = dep,
                 covs = covs,
                 factors = factors,
+                clean_data = clean_data,
+                y = y,
+                y_levels = y_levels,
+                num_levels = num_levels,
+                is_multinomial = is_multinomial,
+                pos_class_label = pos_class_label,
+                neg_class_label = neg_class_label,
+                y_num = y_num,
+                y_target = y_target,
+                X_all = X_all,
                 method = method,
-                alpha = alpha,
-                lasso_choice = lasso_choice
+                alpha = ifelse(method == "elastic", as.numeric(self$options$elastic_alpha), 1.0),
+                lasso_choice = self$options$lasso_penalty,
+                partition = self$options$partition,
+                val_split = as.numeric(self$options$val_split) / 100,
+                cv_folds = as.integer(self$options$cv_folds),
+                cv_repeats = as.integer(self$options$cv_repeats)
             )
-            
-            # Fit final Refitted / Post-Selection Model
-            X_selected <- X_all[, selected_features, drop = FALSE]
-            
-            if (is_multinomial) {
+        },
+
+        .fitFullLmrModel = function(ctx) {
+            set.seed(self$options$seed)
+            selected_features <- private$.select_active_features(
+                X = ctx$X_all,
+                y = ctx$y_target,
+                clean_data = ctx$clean_data,
+                dep = ctx$dep,
+                covs = ctx$covs,
+                factors = ctx$factors,
+                method = ctx$method,
+                alpha = ctx$alpha,
+                lasso_choice = ctx$lasso_choice
+            )
+
+            X_selected <- ctx$X_all[, selected_features, drop = FALSE]
+            if (ctx$is_multinomial) {
                 if (isTRUE(self$options$firth)) {
                     self$results$insert(1, jmvcore::Notice$new(self$options, name="firthMultiNotice",
                         type=jmvcore::NoticeType$WARNING,
                         content=jmvcore::.("Firth's penalized likelihood is currently only supported for binary logistic regression. Falling back to standard multinomial model.")))
                 }
-                fit_full <- private$.fit_multinom(X_selected, y_target)
+                fit_full <- private$.fit_multinom(X_selected, ctx$y_target)
             } else {
-                fit_full <- private$.fit_standard_glm(X_selected, y_num, pl = TRUE)
+                fit_full <- private$.fit_standard_glm(X_selected, ctx$y_num, pl = TRUE)
             }
-            
-            # Populate Model Coefficients Table
-            private$.populate_coefficients_table(fit_full, X_selected, is_multinomial, y_levels)
-            
-            # Generate Forest Plot data if requested
+
+            private$.populate_coefficients_table(fit_full, X_selected, ctx$is_multinomial, ctx$y_levels)
+
             if (self$options$showForest) {
-                forest_data <- private$.prepare_forest_data(fit_full, X_selected, is_multinomial, y_levels)
+                forest_data <- private$.prepare_forest_data(fit_full, X_selected, ctx$is_multinomial, ctx$y_levels)
                 self$results$forestPlot$setState(forest_data)
             }
-            
-            # Generate and render mathematical formula
+
             if (self$options$show_formula) {
-                formula_html <- private$.generate_formula_html(fit_full, is_multinomial, y_levels)
+                formula_html <- private$.generate_formula_html(fit_full, ctx$is_multinomial, ctx$y_levels)
                 self$results$formulaHtml$setContent(formula_html)
                 self$results$formulaHtml$setVisible(TRUE)
             } else {
                 self$results$formulaHtml$setVisible(FALSE)
             }
-            
-            # ----------------------------------------------------
-            # Validation & Cross-Validation Loops
-            # ----------------------------------------------------
-            partition <- self$options$partition
-            val_split <- as.numeric(self$options$val_split) / 100
-            cv_folds <- as.integer(self$options$cv_folds)
-            cv_repeats <- as.integer(self$options$cv_repeats)
-            
-            # Performance Metric Helpers
-            get_predictions <- function(prob) ifelse(prob >= 0.5, 1, 0)
-            get_accuracy <- function(pred, target) mean(pred == target) * 100
-            
-            # Calculate Baseline Training Performance
-            if (is_multinomial) {
+
+            if (ctx$is_multinomial) {
                 train_prob <- predict(fit_full, type = "probs")
                 train_pred <- predict(fit_full, type = "class")
-                train_acc <- mean(train_pred == y_target) * 100
-                
-                r_train_roc <- try(pROC::multiclass.roc(y_target, train_prob, quiet = TRUE), silent = TRUE)
+                train_acc <- mean(train_pred == ctx$y_target) * 100
+                r_train_roc <- try(pROC::multiclass.roc(ctx$y_target, train_prob, quiet = TRUE), silent = TRUE)
                 train_auc <- if (inherits(r_train_roc, "try-error")) NA else as.numeric(pROC::auc(r_train_roc))
             } else {
                 train_prob <- predict(fit_full, type = "response")
-                train_pred <- get_predictions(train_prob)
-                train_acc <- get_accuracy(train_pred, y_num)
-                
-                r_train_roc <- try(pROC::roc(y_num, train_prob, quiet = TRUE), silent = TRUE)
+                train_pred <- private$.lmrPredictions(train_prob)
+                train_acc <- private$.lmrAccuracy(train_pred, ctx$y_num)
+                r_train_roc <- try(pROC::roc(ctx$y_num, train_prob, quiet = TRUE), silent = TRUE)
                 train_auc <- if (inherits(r_train_roc, "try-error")) NA else as.numeric(pROC::auc(r_train_roc))
             }
-            
-            val_acc <- NA
-            val_auc <- NA
-            val_prob <- NULL
-            val_y <- NULL
-            test_idx <- NULL
-            
+
+            list(
+                fit_full = fit_full,
+                X_selected = X_selected,
+                train_prob = train_prob,
+                train_acc = train_acc,
+                train_auc = train_auc
+            )
+        },
+
+        .runLmrHoldout = function(ctx) {
+            if (ctx$is_multinomial) {
+                test_idx <- c()
+                for (lvl in ctx$y_levels) {
+                    idx_lvl <- which(ctx$y_target == lvl)
+                    n_lvl_test <- max(1, round(length(idx_lvl) * ctx$val_split))
+                    if (length(idx_lvl) > 1) {
+                        test_idx <- c(test_idx, sample(idx_lvl, n_lvl_test))
+                    } else {
+                        test_idx <- c(test_idx, idx_lvl)
+                    }
+                }
+            } else {
+                idx_pos <- which(ctx$y_num == 1)
+                idx_neg <- which(ctx$y_num == 0)
+                n_pos_test <- max(1, round(length(idx_pos) * ctx$val_split))
+                n_neg_test <- max(1, round(length(idx_neg) * ctx$val_split))
+                test_idx <- c(sample(idx_pos, n_pos_test), sample(idx_neg, n_neg_test))
+            }
+
+            train_idx <- setdiff(1:nrow(ctx$X_all), test_idx)
+            X_train_full <- ctx$X_all[train_idx, , drop = FALSE]
+            attr(X_train_full, 'assign') <- attr(ctx$X_all, 'assign')
+            y_train <- ctx$y_target[train_idx]
+            clean_data_train <- ctx$clean_data[train_idx, , drop = FALSE]
+
+            train_selected <- private$.select_active_features(
+                X = X_train_full,
+                y = y_train,
+                clean_data = clean_data_train,
+                dep = ctx$dep,
+                covs = ctx$covs,
+                factors = ctx$factors,
+                method = ctx$method,
+                alpha = ctx$alpha,
+                lasso_choice = ctx$lasso_choice
+            )
+
+            X_train_selected <- X_train_full[, train_selected, drop = FALSE]
+            X_test_selected <- ctx$X_all[test_idx, train_selected, drop = FALSE]
+
+            if (ctx$is_multinomial) {
+                fit_train <- private$.fit_multinom(X_train_selected, y_train)
+                val_prob <- predict(fit_train, newdata = as.data.frame(X_test_selected), type = "probs")
+                val_y <- ctx$y_target[test_idx]
+                val_pred <- predict(fit_train, newdata = as.data.frame(X_test_selected), type = "class")
+                val_acc <- mean(val_pred == val_y) * 100
+                r_val_roc <- try(pROC::multiclass.roc(val_y, val_prob, quiet = TRUE), silent = TRUE)
+                val_auc <- if (inherits(r_val_roc, "try-error")) NA else as.numeric(pROC::auc(r_val_roc))
+            } else {
+                fit_train <- private$.fit_standard_glm(X_train_selected, y_train, pl = FALSE)
+                val_prob <- predict(fit_train, newdata = as.data.frame(X_test_selected), type = "response")
+                val_y <- ctx$y_num[test_idx]
+                val_pred <- private$.lmrPredictions(val_prob)
+                val_acc <- private$.lmrAccuracy(val_pred, val_y)
+                r_val_roc <- try(pROC::roc(val_y, val_prob, quiet = TRUE), silent = TRUE)
+                val_auc <- if (inherits(r_val_roc, "try-error")) NA else as.numeric(pROC::auc(r_val_roc))
+            }
+
+            list(val_acc = val_acc, val_auc = val_auc, val_prob = val_prob, val_y = val_y)
+        },
+
+        .runSingleLmrCvFold = function(ctx, tr_idx, t_idx, y_source) {
+            private$.checkpoint()
+            X_tr_full <- ctx$X_all[tr_idx, , drop = FALSE]
+            attr(X_tr_full, 'assign') <- attr(ctx$X_all, 'assign')
+            y_tr <- y_source[tr_idx]
+            clean_data_tr <- ctx$clean_data[tr_idx, , drop = FALSE]
+
+            tr_selected <- private$.select_active_features(
+                X = X_tr_full,
+                y = y_tr,
+                clean_data = clean_data_tr,
+                dep = ctx$dep,
+                covs = ctx$covs,
+                factors = ctx$factors,
+                method = ctx$method,
+                alpha = ctx$alpha,
+                lasso_choice = ctx$lasso_choice
+            )
+
+            X_tr_selected <- X_tr_full[, tr_selected, drop = FALSE]
+            X_te_selected <- ctx$X_all[t_idx, tr_selected, drop = FALSE]
+
+            if (ctx$is_multinomial) {
+                fit_cv_fold <- try(private$.fit_multinom(X_tr_selected, y_tr), silent = TRUE)
+                if (inherits(fit_cv_fold, "try-error")) return(list(ok = FALSE))
+                list(
+                    ok = TRUE,
+                    probs = predict(fit_cv_fold, newdata = as.data.frame(X_te_selected), type = "probs"),
+                    classes = predict(fit_cv_fold, newdata = as.data.frame(X_te_selected), type = "class")
+                )
+            } else {
+                fit_cv_fold <- try(private$.fit_standard_glm(X_tr_selected, y_tr, pl = FALSE), silent = TRUE)
+                if (inherits(fit_cv_fold, "try-error")) return(list(ok = FALSE))
+                list(
+                    ok = TRUE,
+                    probs = predict(fit_cv_fold, newdata = as.data.frame(X_te_selected), type = "response")
+                )
+            }
+        },
+
+        .runLmrKfold = function(ctx) {
+            folds <- private$.create_stratified_folds(ctx$y_target, ctx$cv_folds)
+            n_obs <- nrow(ctx$X_all)
+            cv_errors <- 0
             cv_acc <- NA
             cv_auc <- NA
             cv_prob <- NULL
             cv_y <- NULL
-            
+
+            if (ctx$is_multinomial) {
+                cv_pred_probs <- matrix(NA, nrow = n_obs, ncol = ctx$num_levels)
+                colnames(cv_pred_probs) <- ctx$y_levels
+                cv_pred_classes <- factor(rep(NA, n_obs), levels = ctx$y_levels)
+
+                for (k in 1:ctx$cv_folds) {
+                    t_idx <- folds[[k]]
+                    tr_idx <- setdiff(1:n_obs, t_idx)
+                    fold_res <- private$.runSingleLmrCvFold(ctx, tr_idx, t_idx, ctx$y_target)
+                    if (fold_res$ok) {
+                        cv_pred_probs[t_idx, ] <- fold_res$probs
+                        cv_pred_classes[t_idx] <- fold_res$classes
+                    } else {
+                        cv_errors <- cv_errors + 1
+                    }
+                }
+
+                if (cv_errors == 0) {
+                    cv_prob <- cv_pred_probs
+                    cv_y <- ctx$y_target
+                    cv_acc <- mean(cv_pred_classes == cv_y) * 100
+                    r_cv_roc <- try(pROC::multiclass.roc(cv_y, cv_prob, quiet = TRUE), silent = TRUE)
+                    cv_auc <- if (inherits(r_cv_roc, "try-error")) NA else as.numeric(pROC::auc(r_cv_roc))
+                }
+            } else {
+                cv_pred_probs <- numeric(n_obs)
+                for (k in 1:ctx$cv_folds) {
+                    t_idx <- folds[[k]]
+                    tr_idx <- setdiff(1:n_obs, t_idx)
+                    fold_res <- private$.runSingleLmrCvFold(ctx, tr_idx, t_idx, ctx$y_num)
+                    if (fold_res$ok) {
+                        cv_pred_probs[t_idx] <- fold_res$probs
+                    } else {
+                        cv_errors <- cv_errors + 1
+                    }
+                }
+
+                if (cv_errors == 0) {
+                    cv_prob <- cv_pred_probs
+                    cv_y <- ctx$y_num
+                    cv_pred <- private$.lmrPredictions(cv_prob)
+                    cv_acc <- private$.lmrAccuracy(cv_pred, cv_y)
+                    r_cv_roc <- try(pROC::roc(cv_y, cv_prob, quiet = TRUE), silent = TRUE)
+                    cv_auc <- if (inherits(r_cv_roc, "try-error")) NA else as.numeric(pROC::auc(r_cv_roc))
+                }
+            }
+
+            if (cv_errors > 0) {
+                self$results$insert(1, jmvcore::Notice$new(self$options,
+                    name = "mlrCvErrorNotice",
+                    type = jmvcore::NoticeType$WARNING,
+                    content = jmvcore::format(.("Cross-validation encountered model fitting errors in {n} fold(s). Validation performance metrics could not be computed."), n = cv_errors)
+                ))
+            }
+
+            list(cv_acc = cv_acc, cv_auc = cv_auc, cv_prob = cv_prob, cv_y = cv_y)
+        },
+
+        .runLmrRepeatedKfold = function(ctx) {
+            n_obs <- nrow(ctx$X_all)
+            cv_repeats <- ctx$cv_repeats
+            rep_accs <- numeric(cv_repeats)
+            rep_aucs <- numeric(cv_repeats)
+            cv_errors <- 0
+            cv_acc <- NA
+            cv_auc <- NA
+            cv_prob <- NULL
+            cv_y <- NULL
+
+            if (ctx$is_multinomial) {
+                subject_probs <- matrix(0, nrow = n_obs, ncol = ctx$num_levels)
+                colnames(subject_probs) <- ctx$y_levels
+
+                for (r in 1:cv_repeats) {
+                    folds <- private$.create_stratified_folds(ctx$y_target, ctx$cv_folds)
+                    fold_classes <- factor(rep(NA, n_obs), levels = ctx$y_levels)
+                    fold_probs <- matrix(0, nrow = n_obs, ncol = ctx$num_levels)
+                    colnames(fold_probs) <- ctx$y_levels
+
+                    for (k in 1:ctx$cv_folds) {
+                        t_idx <- folds[[k]]
+                        tr_idx <- setdiff(1:n_obs, t_idx)
+                        fold_res <- private$.runSingleLmrCvFold(ctx, tr_idx, t_idx, ctx$y_target)
+                        if (fold_res$ok) {
+                            fold_probs[t_idx, ] <- fold_res$probs
+                            fold_classes[t_idx] <- fold_res$classes
+                            subject_probs[t_idx, ] <- subject_probs[t_idx, ] + fold_res$probs
+                        } else {
+                            cv_errors <- cv_errors + 1
+                        }
+                    }
+                    rep_accs[r] <- mean(fold_classes == ctx$y_target) * 100
+                    r_rep_roc <- try(pROC::multiclass.roc(ctx$y_target, fold_probs, quiet = TRUE), silent = TRUE)
+                    rep_aucs[r] <- if (inherits(r_rep_roc, "try-error")) NA else as.numeric(pROC::auc(r_rep_roc))
+                }
+
+                if (cv_errors == 0) {
+                    cv_acc <- mean(rep_accs, na.rm = TRUE)
+                    cv_auc <- mean(rep_aucs, na.rm = TRUE)
+                    cv_prob <- subject_probs / cv_repeats
+                    cv_y <- ctx$y_target
+                }
+            } else {
+                subject_probs <- numeric(n_obs)
+                for (r in 1:cv_repeats) {
+                    folds <- private$.create_stratified_folds(ctx$y_num, ctx$cv_folds)
+                    fold_probs <- numeric(n_obs)
+
+                    for (k in 1:ctx$cv_folds) {
+                        t_idx <- folds[[k]]
+                        tr_idx <- setdiff(1:n_obs, t_idx)
+                        fold_res <- private$.runSingleLmrCvFold(ctx, tr_idx, t_idx, ctx$y_num)
+                        if (fold_res$ok) {
+                            fold_probs[t_idx] <- fold_res$probs
+                            subject_probs[t_idx] <- subject_probs[t_idx] + fold_res$probs
+                        } else {
+                            cv_errors <- cv_errors + 1
+                        }
+                    }
+                    r_pred <- private$.lmrPredictions(fold_probs)
+                    rep_accs[r] <- private$.lmrAccuracy(r_pred, ctx$y_num)
+                    r_rep_roc <- try(pROC::roc(ctx$y_num, fold_probs, quiet = TRUE), silent = TRUE)
+                    rep_aucs[r] <- if (inherits(r_rep_roc, "try-error")) NA else as.numeric(pROC::auc(r_rep_roc))
+                }
+
+                if (cv_errors == 0) {
+                    cv_acc <- mean(rep_accs, na.rm = TRUE)
+                    cv_auc <- mean(rep_aucs, na.rm = TRUE)
+                    cv_prob <- subject_probs / cv_repeats
+                    cv_y <- ctx$y_num
+                }
+            }
+
+            if (cv_errors > 0) {
+                self$results$insert(1, jmvcore::Notice$new(self$options,
+                    name = "mlrCvErrorNotice",
+                    type = jmvcore::NoticeType$WARNING,
+                    content = jmvcore::format(.("Cross-validation encountered model fitting errors in {n} fold(s). Validation performance metrics could not be computed."), n = cv_errors)
+                ))
+            }
+
+            list(cv_acc = cv_acc, cv_auc = cv_auc, cv_prob = cv_prob, cv_y = cv_y)
+        },
+
+        .runLmrValidation = function(ctx) {
+            val_res <- list(
+                val_acc = NA, val_auc = NA, val_prob = NULL, val_y = NULL,
+                cv_acc = NA, cv_auc = NA, cv_prob = NULL, cv_y = NULL
+            )
             set.seed(self$options$seed)
             private$.checkpoint()
-            
-            if (partition == "holdout") {
-                # Stratified Train-Test Split (Hold-out)
-                if (is_multinomial) {
-                    test_idx <- c()
-                    for (lvl in y_levels) {
-                        idx_lvl <- which(y_target == lvl)
-                        n_lvl_test <- max(1, round(length(idx_lvl) * val_split))
-                        if (length(idx_lvl) > 1) {
-                            test_idx <- c(test_idx, sample(idx_lvl, n_lvl_test))
-                        } else {
-                            test_idx <- c(test_idx, idx_lvl)
-                        }
-                    }
-                } else {
-                    idx_pos <- which(y_num == 1)
-                    idx_neg <- which(y_num == 0)
-                    
-                    n_pos_test <- max(1, round(length(idx_pos) * val_split))
-                    n_neg_test <- max(1, round(length(idx_neg) * val_split))
-                    
-                    test_pos <- sample(idx_pos, n_pos_test)
-                    test_neg <- sample(idx_neg, n_neg_test)
-                    
-                    test_idx <- c(test_pos, test_neg)
-                }
-                
-                train_idx <- setdiff(1:nrow(X_all), test_idx)
-                
-                # Fit model on training fold (including feature selection on training partition!)
-                X_train_full <- X_all[train_idx, , drop = FALSE]
-                attr(X_train_full, 'assign') <- attr(X_all, 'assign')
-                y_train <- y_target[train_idx]
-                clean_data_train <- clean_data[train_idx, , drop = FALSE]
-                
-                train_selected <- private$.select_active_features(
-                    X = X_train_full,
-                    y = y_train,
-                    clean_data = clean_data_train,
-                    dep = dep,
-                    covs = covs,
-                    factors = factors,
-                    method = method,
-                    alpha = alpha,
-                    lasso_choice = lasso_choice
+
+            if (ctx$partition == "holdout") {
+                ho <- private$.runLmrHoldout(ctx)
+                val_res$val_acc <- ho$val_acc
+                val_res$val_auc <- ho$val_auc
+                val_res$val_prob <- ho$val_prob
+                val_res$val_y <- ho$val_y
+            } else if (ctx$partition == "kfold") {
+                kf <- private$.runLmrKfold(ctx)
+                val_res$cv_acc <- kf$cv_acc
+                val_res$cv_auc <- kf$cv_auc
+                val_res$cv_prob <- kf$cv_prob
+                val_res$cv_y <- kf$cv_y
+            } else if (ctx$partition == "repeated_kfold") {
+                rkf <- private$.runLmrRepeatedKfold(ctx)
+                val_res$cv_acc <- rkf$cv_acc
+                val_res$cv_auc <- rkf$cv_auc
+                val_res$cv_prob <- rkf$cv_prob
+                val_res$cv_y <- rkf$cv_y
+            }
+            val_res
+        },
+
+        .saveLmrPredictions = function(ctx, full_res) {
+            if (!((self$options$predClass && self$results$predClass$isNotFilled()) ||
+                  (self$options$predProb && self$results$predProb$isNotFilled()))) {
+                return()
+            }
+
+            X_df <- as.data.frame(full_res$X_selected)
+            if (ctx$is_multinomial) {
+                full_probs <- predict(full_res$fit_full, newdata = X_df, type = "probs")
+                full_classes <- predict(full_res$fit_full, newdata = X_df, type = "class")
+                pred_prob_vals <- apply(full_probs, 1, max)
+                pred_class_vals <- as.character(full_classes)
+            } else {
+                full_probs <- predict(full_res$fit_full, newdata = X_df, type = "response")
+                pred_class_vals <- ifelse(full_probs >= 0.5, ctx$pos_class_label, ctx$neg_class_label)
+                pred_prob_vals <- full_probs
+            }
+
+            if (self$options$predClass && self$results$predClass$isNotFilled()) {
+                self$results$predClass$setRowNums(rownames(ctx$clean_data))
+                self$results$predClass$setValues(index = 1, factor(pred_class_vals, levels = ctx$y_levels))
+            }
+
+            if (self$options$predProb && self$results$predProb$isNotFilled()) {
+                self$results$predProb$setRowNums(rownames(ctx$clean_data))
+                self$results$predProb$setValues(index = 1, as.numeric(pred_prob_vals))
+            }
+        },
+
+        .populateLmrRiskStrat = function(ctx, full_res) {
+            if (!self$options$show_risk_strat) return()
+
+            risk_table <- self$results$riskTable
+            low_cut <- self$options$risk_cut_low
+            high_cut <- self$options$risk_cut_high
+
+            low <- max(0, min(100, low_cut)) / 100
+            high <- max(0, min(100, high_cut)) / 100
+            if (low > high) {
+                tmp <- low; low <- high; high <- tmp
+            }
+
+            if (!ctx$is_multinomial) {
+                pos_probs <- predict(full_res$fit_full, newdata = as.data.frame(full_res$X_selected), type = "response")
+                y_pos <- (ctx$y_num == 1)
+                N_clean <- length(ctx$y_num)
+
+                idx_low <- pos_probs < low
+                idx_mod <- pos_probs >= low & pos_probs < high
+                idx_high <- pos_probs >= high
+
+                cats <- list(
+                    list(name_key = .("Low Risk"), range = paste0("< ", round(low * 100, 1), "%"), idx = idx_low),
+                    list(name_key = .("Moderate Risk"), range = paste0(round(low * 100, 1), "% – ", round(high * 100, 1), "%"), idx = idx_mod),
+                    list(name_key = .("High Risk"), range = paste0("≥ ", round(high * 100, 1), "%"), idx = idx_high)
                 )
-                
-                X_train_selected <- X_train_full[, train_selected, drop = FALSE]
-                X_test_selected <- X_all[test_idx, train_selected, drop = FALSE]
-                
-                if (is_multinomial) {
-                    fit_train <- private$.fit_multinom(X_train_selected, y_train)
-                    val_prob <- predict(fit_train, newdata = as.data.frame(X_test_selected), type = "probs")
-                    val_y <- y_target[test_idx]
-                    val_pred <- predict(fit_train, newdata = as.data.frame(X_test_selected), type = "class")
-                    val_acc <- mean(val_pred == val_y) * 100
-                    
-                    r_val_roc <- try(pROC::multiclass.roc(val_y, val_prob, quiet = TRUE), silent = TRUE)
-                    val_auc <- if (inherits(r_val_roc, "try-error")) NA else as.numeric(pROC::auc(r_val_roc))
-                } else {
-                    fit_train <- private$.fit_standard_glm(X_train_selected, y_train, pl = FALSE)
-                    
-                    # Predict on test split
-                    val_prob <- predict(fit_train, newdata = as.data.frame(X_test_selected), type = "response")
-                    val_y <- y_num[test_idx]
-                    val_pred <- get_predictions(val_prob)
-                    val_acc <- get_accuracy(val_pred, val_y)
-                    
-                    r_val_roc <- try(pROC::roc(val_y, val_prob, quiet = TRUE), silent = TRUE)
-                    val_auc <- if (inherits(r_val_roc, "try-error")) NA else as.numeric(pROC::auc(r_val_roc))
-                }
-                
-            } else if (partition == "kfold") {
-                # Stratified K-Fold Cross-Validation
-                folds <- private$.create_stratified_folds(y_target, cv_folds)
-                
-                if (is_multinomial) {
-                    cv_pred_probs <- matrix(NA, nrow = nrow(X_all), ncol = num_levels)
-                    colnames(cv_pred_probs) <- y_levels
-                    cv_pred_classes <- factor(rep(NA, nrow(X_all)), levels = y_levels)
-                    cv_errors <- 0
-                    
-                    for (k in 1:cv_folds) {
-                        private$.checkpoint()
-                        t_idx <- folds[[k]]
-                        tr_idx <- setdiff(1:nrow(X_all), t_idx)
-                        
-                        X_tr_full <- X_all[tr_idx, , drop = FALSE]
-                        attr(X_tr_full, 'assign') <- attr(X_all, 'assign')
-                        y_tr <- y_target[tr_idx]
-                        clean_data_tr <- clean_data[tr_idx, , drop = FALSE]
-                        
-                        # Feature selection on fold training data
-                        tr_selected <- private$.select_active_features(
-                            X = X_tr_full,
-                            y = y_tr,
-                            clean_data = clean_data_tr,
-                            dep = dep,
-                            covs = covs,
-                            factors = factors,
-                            method = method,
-                            alpha = alpha,
-                            lasso_choice = lasso_choice
-                        )
-                        
-                        X_tr_selected <- X_tr_full[, tr_selected, drop = FALSE]
-                        X_te_selected <- X_all[t_idx, tr_selected, drop = FALSE]
-                        
-                        fit_cv_fold <- try(private$.fit_multinom(X_tr_selected, y_tr), silent = TRUE)
-                        
-                        if (!inherits(fit_cv_fold, "try-error")) {
-                            p_prob <- predict(fit_cv_fold, newdata = as.data.frame(X_te_selected), type = "probs")
-                            p_class <- predict(fit_cv_fold, newdata = as.data.frame(X_te_selected), type = "class")
-                            if (length(t_idx) == 1) {
-                                cv_pred_probs[t_idx, ] <- p_prob
-                            } else {
-                                cv_pred_probs[t_idx, ] <- p_prob
-                            }
-                            cv_pred_classes[t_idx] <- p_class
-                        } else {
-                            cv_errors <- cv_errors + 1
-                        }
-                    }
-                    
-                    if (cv_errors == 0) {
-                        cv_prob <- cv_pred_probs
-                        cv_y <- y_target
-                        cv_acc <- mean(cv_pred_classes == cv_y) * 100
-                        
-                        r_cv_roc <- try(pROC::multiclass.roc(cv_y, cv_prob, quiet = TRUE), silent = TRUE)
-                        cv_auc <- if (inherits(r_cv_roc, "try-error")) NA else as.numeric(pROC::auc(r_cv_roc))
-                    } else {
-                        self$results$insert(1, jmvcore::Notice$new(self$options,
-                            name = "mlrCvErrorNotice",
-                            type = jmvcore::NoticeType$WARNING,
-                            content = jmvcore::format(.("Cross-validation encountered model fitting errors in {n} fold(s). Validation performance metrics could not be computed."), n = cv_errors)
-                        ))
-                    }
-                } else {
-                    cv_pred_probs <- numeric(nrow(X_all))
-                    cv_errors <- 0
-                    
-                    for (k in 1:cv_folds) {
-                        private$.checkpoint()
-                        t_idx <- folds[[k]]
-                        tr_idx <- setdiff(1:nrow(X_all), t_idx)
-                        
-                        X_tr_full <- X_all[tr_idx, , drop = FALSE]
-                        attr(X_tr_full, 'assign') <- attr(X_all, 'assign')
-                        y_tr <- y_num[tr_idx]
-                        clean_data_tr <- clean_data[tr_idx, , drop = FALSE]
-                        
-                        # Feature selection on fold training data
-                        tr_selected <- private$.select_active_features(
-                            X = X_tr_full,
-                            y = y_tr,
-                            clean_data = clean_data_tr,
-                            dep = dep,
-                            covs = covs,
-                            factors = factors,
-                            method = method,
-                            alpha = alpha,
-                            lasso_choice = lasso_choice
-                        )
-                        
-                        X_tr_selected <- X_tr_full[, tr_selected, drop = FALSE]
-                        X_te_selected <- X_all[t_idx, tr_selected, drop = FALSE]
-                        
-                        fit_cv_fold <- try(private$.fit_standard_glm(X_tr_selected, y_tr, pl = FALSE), silent = TRUE)
-                        
-                        if (!inherits(fit_cv_fold, "try-error")) {
-                            p_prob <- predict(fit_cv_fold, newdata = as.data.frame(X_te_selected), type = "response")
-                            cv_pred_probs[t_idx] <- p_prob
-                        } else {
-                            cv_errors <- cv_errors + 1
-                        }
-                    }
-                    
-                    if (cv_errors == 0) {
-                        cv_prob <- cv_pred_probs
-                        cv_y <- y_num
-                        cv_pred <- get_predictions(cv_prob)
-                        cv_acc <- get_accuracy(cv_pred, cv_y)
-                        
-                        r_cv_roc <- try(pROC::roc(cv_y, cv_prob, quiet = TRUE), silent = TRUE)
-                        cv_auc <- if (inherits(r_cv_roc, "try-error")) NA else as.numeric(pROC::auc(r_cv_roc))
-                    } else {
-                        self$results$insert(1, jmvcore::Notice$new(self$options,
-                            name = "mlrCvErrorNotice",
-                            type = jmvcore::NoticeType$WARNING,
-                            content = jmvcore::format(.("Cross-validation encountered model fitting errors in {n} fold(s). Validation performance metrics could not be computed."), n = cv_errors)
-                        ))
-                    }
-                }
-                
-            } else if (partition == "repeated_kfold") {
-                # Repeated Stratified K-Fold CV
-                if (is_multinomial) {
-                    rep_accs <- numeric(cv_repeats)
-                    rep_aucs <- numeric(cv_repeats)
-                    subject_probs <- matrix(0, nrow = nrow(X_all), ncol = num_levels)
-                    colnames(subject_probs) <- y_levels
-                    cv_errors <- 0
-                    
-                    for (r in 1:cv_repeats) {
-                        folds <- private$.create_stratified_folds(y_target, cv_folds)
-                        fold_classes <- factor(rep(NA, nrow(X_all)), levels = y_levels)
-                        fold_probs <- matrix(0, nrow = nrow(X_all), ncol = num_levels)
-                        colnames(fold_probs) <- y_levels
-                        
-                        for (k in 1:cv_folds) {
-                            private$.checkpoint()
-                            t_idx <- folds[[k]]
-                            tr_idx <- setdiff(1:nrow(X_all), t_idx)
-                            
-                            X_tr_full <- X_all[tr_idx, , drop = FALSE]
-                        attr(X_tr_full, 'assign') <- attr(X_all, 'assign')
-                            y_tr <- y_target[tr_idx]
-                            clean_data_tr <- clean_data[tr_idx, , drop = FALSE]
-                            
-                            tr_selected <- private$.select_active_features(
-                                X = X_tr_full,
-                                y = y_tr,
-                                clean_data = clean_data_tr,
-                                dep = dep,
-                                covs = covs,
-                                factors = factors,
-                                method = method,
-                                alpha = alpha,
-                                lasso_choice = lasso_choice
-                            )
-                            
-                            X_tr_selected <- X_tr_full[, tr_selected, drop = FALSE]
-                            X_te_selected <- X_all[t_idx, tr_selected, drop = FALSE]
-                            
-                            fit_cv_fold <- try(private$.fit_multinom(X_tr_selected, y_tr), silent = TRUE)
-                            
-                            if (!inherits(fit_cv_fold, "try-error")) {
-                                p_prob <- predict(fit_cv_fold, newdata = as.data.frame(X_te_selected), type = "probs")
-                                p_class <- predict(fit_cv_fold, newdata = as.data.frame(X_te_selected), type = "class")
-                                fold_probs[t_idx, ] <- p_prob
-                                fold_classes[t_idx] <- p_class
-                                subject_probs[t_idx, ] <- subject_probs[t_idx, ] + p_prob
-                            } else {
-                                cv_errors <- cv_errors + 1
-                            }
-                        }
-                        rep_accs[r] <- mean(fold_classes == y_target) * 100
-                        r_rep_roc <- try(pROC::multiclass.roc(y_target, fold_probs, quiet = TRUE), silent = TRUE)
-                        rep_aucs[r] <- if (inherits(r_rep_roc, "try-error")) NA else as.numeric(pROC::auc(r_rep_roc))
-                    }
-                    
-                    if (cv_errors == 0) {
-                        cv_acc <- mean(rep_accs, na.rm = TRUE)
-                        cv_auc <- mean(rep_aucs, na.rm = TRUE)
-                        cv_prob <- subject_probs / cv_repeats
-                        cv_y <- y_target
-                    } else {
-                        self$results$insert(1, jmvcore::Notice$new(self$options,
-                            name = "mlrCvErrorNotice",
-                            type = jmvcore::NoticeType$WARNING,
-                            content = jmvcore::format(.("Cross-validation encountered model fitting errors in {n} fold(s). Validation performance metrics could not be computed."), n = cv_errors)
-                        ))
-                    }
-                } else {
-                    rep_accs <- numeric(cv_repeats)
-                    rep_aucs <- numeric(cv_repeats)
-                    subject_probs <- numeric(nrow(X_all))
-                    cv_errors <- 0
-                    
-                    for (r in 1:cv_repeats) {
-                        folds <- private$.create_stratified_folds(y_num, cv_folds)
-                        fold_probs <- numeric(nrow(X_all))
-                        
-                        for (k in 1:cv_folds) {
-                            private$.checkpoint()
-                            t_idx <- folds[[k]]
-                            tr_idx <- setdiff(1:nrow(X_all), t_idx)
-                            
-                            X_tr_full <- X_all[tr_idx, , drop = FALSE]
-                        attr(X_tr_full, 'assign') <- attr(X_all, 'assign')
-                            y_tr <- y_num[tr_idx]
-                            clean_data_tr <- clean_data[tr_idx, , drop = FALSE]
-                            
-                            tr_selected <- private$.select_active_features(
-                                X = X_tr_full,
-                                y = y_tr,
-                                clean_data = clean_data_tr,
-                                dep = dep,
-                                covs = covs,
-                                factors = factors,
-                                method = method,
-                                alpha = alpha,
-                                lasso_choice = lasso_choice
-                            )
-                            
-                            X_tr_selected <- X_tr_full[, tr_selected, drop = FALSE]
-                            X_te_selected <- X_all[t_idx, tr_selected, drop = FALSE]
-                            
-                            fit_cv_fold <- try(private$.fit_standard_glm(X_tr_selected, y_tr, pl = FALSE), silent = TRUE)
-                            
-                            if (!inherits(fit_cv_fold, "try-error")) {
-                                p_prob <- predict(fit_cv_fold, newdata = as.data.frame(X_te_selected), type = "response")
-                                fold_probs[t_idx] <- p_prob
-                                subject_probs[t_idx] <- subject_probs[t_idx] + p_prob
-                            } else {
-                                cv_errors <- cv_errors + 1
-                            }
-                        }
-                        r_pred <- get_predictions(fold_probs)
-                        rep_accs[r] <- get_accuracy(r_pred, y_num)
-                        
-                        r_rep_roc <- try(pROC::roc(y_num, fold_probs, quiet = TRUE), silent = TRUE)
-                        rep_aucs[r] <- if (inherits(r_rep_roc, "try-error")) NA else as.numeric(pROC::auc(r_rep_roc))
-                    }
-                    
-                    if (cv_errors == 0) {
-                        cv_acc <- mean(rep_accs, na.rm = TRUE)
-                        cv_auc <- mean(rep_aucs, na.rm = TRUE)
-                        cv_prob <- subject_probs / cv_repeats
-                        cv_y <- y_num
-                    } else {
-                        self$results$insert(1, jmvcore::Notice$new(self$options,
-                            name = "mlrCvErrorNotice",
-                            type = jmvcore::NoticeType$WARNING,
-                            content = jmvcore::format(.("Cross-validation encountered model fitting errors in {n} fold(s). Validation performance metrics could not be computed."), n = cv_errors)
-                        ))
-                    }
-                }
-            }
-            
-            # Write Model Fit / Info Table
-            private$.populate_info_table(
-                method = method,
-                alpha = alpha,
-                lasso_choice = lasso_choice,
-                partition = partition,
-                val_split = val_split * 100,
-                cv_folds = cv_folds,
-                cv_repeats = cv_repeats,
-                train_acc = train_acc,
-                train_auc = train_auc,
-                val_acc = val_acc,
-                val_auc = val_auc,
-                cv_acc = cv_acc,
-                cv_auc = cv_auc,
-                X_selected = X_selected,
-                covs = covs,
-                factors = factors,
-                ref_level = y_levels[1],
-                is_multinomial = is_multinomial
-            )
-            
-            # ----------------------------------------------------
-            # Save Predictions on Demand
-            # ----------------------------------------------------
-            if ((self$options$predClass && self$results$predClass$isNotFilled()) ||
-                (self$options$predProb && self$results$predProb$isNotFilled())) {
-                
-                if (is_multinomial) {
-                    full_probs <- predict(fit_full, newdata = as.data.frame(X_selected), type = "probs")
-                    full_classes <- predict(fit_full, newdata = as.data.frame(X_selected), type = "class")
-                    pred_prob_vals <- apply(full_probs, 1, max)
-                    pred_class_vals <- as.character(full_classes)
-                } else {
-                    full_probs <- predict(fit_full, newdata = as.data.frame(X_selected), type = "response")
-                    pred_class_vals <- ifelse(full_probs >= 0.5, pos_class_label, neg_class_label)
-                    pred_prob_vals <- full_probs
-                }
-                
-                # Write to the spreadsheet
-                if (self$options$predClass && self$results$predClass$isNotFilled()) {
-                    self$results$predClass$setRowNums(rownames(clean_data))
-                    self$results$predClass$setValues(index = 1, factor(pred_class_vals, levels = y_levels))
-                }
-                
-                if (self$options$predProb && self$results$predProb$isNotFilled()) {
-                    self$results$predProb$setRowNums(rownames(clean_data))
-                    self$results$predProb$setValues(index = 1, as.numeric(pred_prob_vals))
-                }
-            }
-            
-            # Risk Stratification Table
-            if (self$options$show_risk_strat) {
-                risk_table <- self$results$riskTable
-                low_cut <- self$options$risk_cut_low
-                high_cut <- self$options$risk_cut_high
-                
-                low <- max(0, min(100, low_cut)) / 100
-                high <- max(0, min(100, high_cut)) / 100
-                if (low > high) {
-                    tmp <- low
-                    low <- high
-                    high <- tmp
-                }
-                
-                if (!is_multinomial) {
-                    pos_probs <- predict(fit_full, newdata = as.data.frame(X_selected), type = "response")
-                    y_pos <- (y_num == 1)
-                    N_clean <- length(y_num)
-                    
-                    idx_low <- pos_probs < low
-                    idx_mod <- pos_probs >= low & pos_probs < high
-                    idx_high <- pos_probs >= high
-                    
-                    cats <- list(
-                        list(
-                            name_key = .("Low Risk"),
-                            range = paste0("< ", round(low * 100, 1), "%"),
-                            idx = idx_low
-                        ),
-                        list(
-                            name_key = .("Moderate Risk"),
-                            range = paste0(round(low * 100, 1), "% – ", round(high * 100, 1), "%"),
-                            idx = idx_mod
-                        ),
-                        list(
-                            name_key = .("High Risk"),
-                            range = paste0("≥ ", round(high * 100, 1), "%"),
-                            idx = idx_high
-                        )
-                    )
-                    
-                    tot_events <- sum(y_pos, na.rm = TRUE)
-                    
-                    for (c_item in cats) {
-                        cnt <- sum(c_item$idx, na.rm = TRUE)
-                        ev <- sum(y_pos[c_item$idx], na.rm = TRUE)
-                        pct <- if (N_clean > 0) (cnt / N_clean) * 100 else 0
-                        rate <- if (cnt > 0) (ev / cnt) * 100 else 0
-                        
-                        risk_table$addRow(rowKey = c_item$name_key, values = list(
-                            category = c_item$name_key,
-                            range = c_item$range,
-                            total = cnt,
-                            total_pct = pct,
-                            events = ev,
-                            event_rate = rate
-                        ))
-                    }
-                    
-                    tot_pct <- if (N_clean > 0) 100 else 0
-                    tot_rate <- if (N_clean > 0) (tot_events / N_clean) * 100 else 0
-                    risk_table$addRow(rowKey = "Total", values = list(
-                        category = .("Total"),
-                        range = "0% – 100%",
-                        total = N_clean,
-                        total_pct = tot_pct,
-                        events = tot_events,
-                        event_rate = tot_rate
+
+                tot_events <- sum(y_pos, na.rm = TRUE)
+                for (c_item in cats) {
+                    cnt <- sum(c_item$idx, na.rm = TRUE)
+                    ev <- sum(y_pos[c_item$idx], na.rm = TRUE)
+                    pct <- if (N_clean > 0) (cnt / N_clean) * 100 else 0
+                    rate <- if (cnt > 0) (ev / cnt) * 100 else 0
+
+                    risk_table$addRow(rowKey = c_item$name_key, values = list(
+                        category = c_item$name_key,
+                        range = c_item$range,
+                        total = cnt,
+                        total_pct = pct,
+                        events = ev,
+                        event_rate = rate
                     ))
                 }
+
+                tot_pct <- if (N_clean > 0) 100 else 0
+                tot_rate <- if (N_clean > 0) (tot_events / N_clean) * 100 else 0
+                risk_table$addRow(rowKey = "Total", values = list(
+                    category = .("Total"),
+                    range = "0% – 100%",
+                    total = N_clean,
+                    total_pct = tot_pct,
+                    events = tot_events,
+                    event_rate = tot_rate
+                ))
+            }
+        },
+
+        .populateLmrMisclassified = function(ctx, full_res) {
+            if (!self$options$show_misclassified) return()
+
+            misc_table <- self$results$misclassifiedTable
+            misc_table$deleteRows()
+
+            orig_row_nums <- as.integer(rownames(ctx$clean_data))
+            actual_chars <- as.character(ctx$y)
+            X_df <- as.data.frame(full_res$X_selected)
+
+            if (ctx$is_multinomial) {
+                m_probs <- predict(full_res$fit_full, newdata = X_df, type = "probs")
+                pred_chars <- as.character(predict(full_res$fit_full, newdata = X_df, type = "class"))
+                conf_vals <- apply(m_probs, 1, max)
+            } else {
+                b_probs <- predict(full_res$fit_full, newdata = X_df, type = "response")
+                pred_chars <- ifelse(b_probs >= 0.5, ctx$pos_class_label, ctx$neg_class_label)
+                conf_vals <- ifelse(b_probs >= 0.5, b_probs, 1 - b_probs)
             }
 
-            # Misclassified Cases Table
-            if (self$options$show_misclassified) {
-                misc_table <- self$results$misclassifiedTable
-                misc_table$deleteRows()
-                
-                orig_row_nums <- as.integer(rownames(clean_data))
-                actual_chars <- as.character(y)
-                
-                if (is_multinomial) {
-                    m_probs <- predict(fit_full, newdata = as.data.frame(X_selected), type = "probs")
-                    pred_chars <- as.character(predict(fit_full, newdata = as.data.frame(X_selected), type = "class"))
-                    conf_vals <- apply(m_probs, 1, max)
-                } else {
-                    b_probs <- predict(fit_full, newdata = as.data.frame(X_selected), type = "response")
-                    pred_chars <- ifelse(b_probs >= 0.5, pos_class_label, neg_class_label)
-                    conf_vals <- ifelse(b_probs >= 0.5, b_probs, 1 - b_probs)
-                }
-                
-                misc_count <- 0
-                max_misc_rows <- 100
-                
-                for (i in seq_along(actual_chars)) {
-                    act_val <- actual_chars[i]
-                    pred_val <- pred_chars[i]
-                    
-                    if (!is.na(act_val) && !is.na(pred_val) && act_val != pred_val) {
-                        misc_count <- misc_count + 1
-                        if (misc_count <= max_misc_rows) {
-                            max_p <- conf_vals[i]
-                            
-                            err_str <- if (!is_multinomial) {
-                                if (act_val == neg_class_label && pred_val == pos_class_label) {
-                                    .("False Positive (FP)")
-                                } else {
-                                    .("False Negative (FN)")
-                                }
+            misc_count <- 0
+            max_misc_rows <- 100
+            for (i in seq_along(actual_chars)) {
+                act_val <- actual_chars[i]
+                pred_val <- pred_chars[i]
+
+                if (!is.na(act_val) && !is.na(pred_val) && act_val != pred_val) {
+                    misc_count <- misc_count + 1
+                    if (misc_count <= max_misc_rows) {
+                        max_p <- conf_vals[i]
+                        err_str <- if (!ctx$is_multinomial) {
+                            if (act_val == ctx$neg_class_label && pred_val == ctx$pos_class_label) {
+                                .("False Positive (FP)")
                             } else {
-                                .("Misclassified")
+                                .("False Negative (FN)")
                             }
-                            
-                            misc_table$addRow(rowKey = i, values = list(
-                                row_id = unname(as.integer(orig_row_nums[i]))[[1]],
-                                actual = unname(as.character(act_val))[[1]],
-                                predicted = unname(as.character(pred_val))[[1]],
-                                prob = unname(as.numeric(max_p))[[1]],
-                                error_type = unname(as.character(err_str))[[1]]
-                            ))
+                        } else {
+                            .("Misclassified")
                         }
+
+                        misc_table$addRow(rowKey = i, values = list(
+                            row_id = unname(as.integer(orig_row_nums[i]))[[1]],
+                            actual = unname(as.character(act_val))[[1]],
+                            predicted = unname(as.character(pred_val))[[1]],
+                            prob = unname(as.numeric(max_p))[[1]],
+                            error_type = unname(as.character(err_str))[[1]]
+                        ))
                     }
-                }
-                
-                if (misc_count > max_misc_rows) {
-                    misc_table$setNote("n_misc", jmvcore::format(.("Showing first {max_rows} of {total} misclassified cases."), max_rows = max_misc_rows, total = misc_count))
-                } else if (misc_count == 0) {
-                    misc_table$setNote("n_misc", .("No misclassified cases found."))
-                } else {
-                    misc_table$setNote("n_misc", NULL)
                 }
             }
 
-            # ----------------------------------------------------
-            # Save ROC State
-            # ----------------------------------------------------
-            if (self$options$show_roc) {
-                image_roc <- self$results$rocPlot
-                image_roc$clear()
-                parent_state <- list()
-                multiclass_roc_type <- self$options$multiclass_roc_type
-                
-                if (!is_multinomial) {
-                    roc_data <- list(
-                        type = "binary",
-                        y_levels = y_levels,
-                        y = y_target,
-                        train_prob = train_prob,
-                        val_prob = val_prob,
-                        val_y = val_y,
-                        cv_prob = cv_prob,
-                        cv_y = cv_y,
-                        partition = partition,
-                        roc_x = self$options$roc_x,
-                        roc_unit = self$options$roc_unit,
-                        show_roc_cut = self$options$show_roc_cut
-                    )
-                    image_roc$addItem(key = "binary")
-                    image_item <- image_roc$get(key = "binary")
-                    image_item$setTitle(.("ROC Analysis Comparison"))
-                    image_item$setState(roc_data)
-                    parent_state[["binary"]] <- roc_data
+            if (misc_count > max_misc_rows) {
+                misc_table$setNote("n_misc", jmvcore::format(.("Showing first {max_rows} of {total} misclassified cases."), max_rows = max_misc_rows, total = misc_count))
+            } else if (misc_count == 0) {
+                misc_table$setNote("n_misc", .("No misclassified cases found."))
+            } else {
+                misc_table$setNote("n_misc", NULL)
+            }
+        },
+
+        .setLmrRocItem = function(image_roc, parent_state, key, title, state_obj) {
+            image_roc$addItem(key = key)
+            image_item <- image_roc$get(key = key)
+            image_item$setTitle(title)
+            image_item$setState(state_obj)
+            parent_state[[key]] <- state_obj
+            parent_state
+        },
+
+        .addLmrRocRow = function(rocTable, row_name, y_true, y_prob, mult) {
+            tryCatch({
+                if (is.null(y_true) || is.null(y_prob)) {
+                    self$results$insert(1, jmvcore::Notice$new(self$options,
+                        name = paste0("rocWarn_null_", gsub("[^a-zA-Z0-9]", "_", row_name)),
+                        type = jmvcore::NoticeType$WARNING,
+                        content = jmvcore::format(.("ROC evaluation for '{part}' skipped: predicted probabilities or true labels are missing."), part = row_name)
+                    ))
+                    return()
+                }
+
+                y_true <- as.double(as.vector(drop(unlist(y_true))))
+                y_prob <- as.double(as.vector(drop(unlist(y_prob))))
+
+                complete_idx <- !is.na(y_true) & !is.na(y_prob)
+                if (length(y_true) != length(y_prob) || sum(complete_idx) < 2) {
+                    self$results$insert(1, jmvcore::Notice$new(self$options,
+                        name = paste0("rocWarn_dim_", gsub("[^a-zA-Z0-9]", "_", row_name)),
+                        type = jmvcore::NoticeType$WARNING,
+                        content = jmvcore::format(.("ROC evaluation for '{part}' skipped: insufficient valid observations."), part = row_name)
+                    ))
+                    return()
+                }
+                y_t <- y_true[complete_idx]
+                y_p <- y_prob[complete_idx]
+
+                r <- try(pROC::roc(y_t, y_p, quiet = TRUE), silent = TRUE)
+                if (inherits(r, "try-error")) {
+                    self$results$insert(1, jmvcore::Notice$new(self$options,
+                        name = paste0("rocWarn_", gsub("[^a-zA-Z0-9]", "_", row_name)),
+                        type = jmvcore::NoticeType$WARNING,
+                        content = jmvcore::format(.("ROC analysis for '{part}' could not be computed: {err}"), part = row_name, err = as.character(r))
+                    ))
+                    return()
+                }
+
+                auc_val <- as.numeric(pROC::auc(r)) * mult
+                coords <- try(pROC::coords(r, x="best", best.method="youden", ret=c("threshold", "specificity", "sensitivity")), silent=TRUE)
+                if (inherits(coords, "try-error")) {
+                    self$results$insert(1, jmvcore::Notice$new(self$options,
+                        name = paste0("rocCoordWarn_", gsub("[^a-zA-Z0-9]", "_", row_name)),
+                        type = jmvcore::NoticeType$WARNING,
+                        content = jmvcore::format(.("Optimal cutoff for '{part}' could not be computed: {err}"), part = row_name, err = as.character(coords))
+                    ))
+                    return()
+                }
+
+                if (is.data.frame(coords)) {
+                    cutoff <- as.numeric(coords[1, "threshold"])
+                    sp     <- as.numeric(coords[1, "specificity"]) * mult
+                    se     <- as.numeric(coords[1, "sensitivity"]) * mult
                 } else {
-                    if (multiclass_roc_type == "combined") {
-                        # Plot 1: Combined Training
-                        roc_data_tr <- list(
-                            type = "combined_training",
-                            y_levels = y_levels,
-                            y = y_target,
-                            train_prob = train_prob,
-                            partition = partition,
-                            roc_x = self$options$roc_x,
-                            roc_unit = self$options$roc_unit,
-                            show_roc_cut = self$options$show_roc_cut
-                        )
-                        image_roc$addItem(key = "combined_training")
-                        image_item_tr <- image_roc$get(key = "combined_training")
-                        image_item_tr$setTitle(.("Combined ROC - Training"))
-                        image_item_tr$setState(roc_data_tr)
-                        parent_state[["combined_training"]] <- roc_data_tr
-                        
-                        # Plot 2: Combined Validation/CV
-                        roc_data_va <- list(
-                            type = "combined_validation",
-                            y_levels = y_levels,
-                            val_prob = val_prob,
-                            val_y = val_y,
-                            cv_prob = cv_prob,
-                            cv_y = cv_y,
-                            partition = partition,
-                            roc_x = self$options$roc_x,
-                            roc_unit = self$options$roc_unit,
-                            show_roc_cut = self$options$show_roc_cut
-                        )
-                        image_roc$addItem(key = "combined_validation")
-                        image_item_va <- image_roc$get(key = "combined_validation")
-                        val_title <- if (partition %in% c("kfold", "repeated_kfold")) .("Combined ROC - Cross-Validation") else .("Combined ROC - Validation")
-                        image_item_va$setTitle(val_title)
-                        image_item_va$setState(roc_data_va)
-                        parent_state[["combined_validation"]] <- roc_data_va
-                    } else {
-                        num_classes <- length(y_levels)
-                        for (i in 1:num_classes) {
-                            lev <- y_levels[i]
-                            roc_data_c <- list(
-                                type = "separate",
-                                class_name = lev,
-                                train_y = as.numeric(y_target == lev),
-                                train_prob = train_prob[, lev],
-                                val_y = if (is.null(val_prob)) NULL else as.numeric(val_y == lev),
-                                val_prob = if (is.null(val_prob)) NULL else val_prob[, lev],
-                                cv_y = if (is.null(cv_prob)) NULL else as.numeric(cv_y == lev),
-                                cv_prob = if (is.null(cv_prob)) NULL else cv_prob[, lev],
-                                partition = partition,
-                                roc_x = self$options$roc_x,
-                                roc_unit = self$options$roc_unit,
-                                show_roc_cut = self$options$show_roc_cut
-                            )
-                            image_roc$addItem(key = lev)
-                            image_item <- image_roc$get(key = lev)
-                            image_item$setTitle(jmvcore::format(.("ROC Analysis for {class}"), class = lev))
-                            image_item$setState(roc_data_c)
-                            parent_state[[lev]] <- roc_data_c
+                    if (is.matrix(coords)) {
+                        coords <- coords[1, ]
+                    }
+                    cutoff <- as.numeric(coords["threshold"])
+                    sp     <- as.numeric(coords["specificity"]) * mult
+                    se     <- as.numeric(coords["sensitivity"]) * mult
+                }
+
+                direction <- as.character(r$direction)
+                auc_val <- as.numeric(auc_val)
+
+                rocTable$addRow(rowKey = row_name, values = list(
+                    part = as.character(row_name),
+                    auc = auc_val,
+                    cutoff = cutoff,
+                    se = se,
+                    sp = sp,
+                    direction = direction
+                ))
+            }, error = function(e) {
+                self$results$insert(1, jmvcore::Notice$new(self$options,
+                    name = paste0("rocWarn_", gsub("[^a-zA-Z0-9]", "_", row_name)),
+                    type = jmvcore::NoticeType$WARNING,
+                    content = jmvcore::format(.("ROC table calculation for '{part}' failed: {err}"), part = row_name, err = conditionMessage(e))
+                ))
+            })
+        },
+
+        .populateLmrRoc = function(ctx, full_res, val_res) {
+            if (!self$options$show_roc) return()
+
+            image_roc <- self$results$rocPlot
+            image_roc$clear()
+            parent_state <- list()
+            multiclass_roc_type <- self$options$multiclass_roc_type
+            y_levels <- ctx$y_levels
+            partition <- ctx$partition
+
+            roc_opts <- list(
+                roc_x = self$options$roc_x,
+                roc_unit = self$options$roc_unit,
+                show_roc_cut = self$options$show_roc_cut
+            )
+
+            if (!ctx$is_multinomial) {
+                roc_data <- c(list(
+                    type = "binary", y_levels = y_levels, y = ctx$y_target,
+                    train_prob = full_res$train_prob,
+                    val_prob = val_res$val_prob, val_y = val_res$val_y,
+                    cv_prob = val_res$cv_prob, cv_y = val_res$cv_y,
+                    partition = partition
+                ), roc_opts)
+                parent_state <- private$.setLmrRocItem(image_roc, parent_state, "binary", .("ROC Analysis Comparison"), roc_data)
+            } else if (multiclass_roc_type == "combined") {
+                roc_data_tr <- c(list(
+                    type = "combined_training", y_levels = y_levels, y = ctx$y_target,
+                    train_prob = full_res$train_prob, partition = partition
+                ), roc_opts)
+                parent_state <- private$.setLmrRocItem(image_roc, parent_state, "combined_training", .("Combined ROC - Training"), roc_data_tr)
+
+                roc_data_va <- c(list(
+                    type = "combined_validation", y_levels = y_levels,
+                    val_prob = val_res$val_prob, val_y = val_res$val_y,
+                    cv_prob = val_res$cv_prob, cv_y = val_res$cv_y,
+                    partition = partition
+                ), roc_opts)
+                val_title <- if (partition %in% c("kfold", "repeated_kfold")) .("Combined ROC - Cross-Validation") else .("Combined ROC - Validation")
+                parent_state <- private$.setLmrRocItem(image_roc, parent_state, "combined_validation", val_title, roc_data_va)
+            } else {
+                for (i in seq_along(y_levels)) {
+                    lev <- y_levels[i]
+                    roc_data_c <- c(list(
+                        type = "separate", class_name = lev,
+                        train_y = as.numeric(ctx$y_target == lev),
+                        train_prob = full_res$train_prob[, lev],
+                        val_y = if (is.null(val_res$val_prob)) NULL else as.numeric(val_res$val_y == lev),
+                        val_prob = if (is.null(val_res$val_prob)) NULL else val_res$val_prob[, lev],
+                        cv_y = if (is.null(val_res$cv_prob)) NULL else as.numeric(val_res$cv_y == lev),
+                        cv_prob = if (is.null(val_res$cv_prob)) NULL else val_res$cv_prob[, lev],
+                        partition = partition
+                    ), roc_opts)
+                    parent_state <- private$.setLmrRocItem(image_roc, parent_state, lev, jmvcore::format(.("ROC Analysis for {class}"), class = lev), roc_data_c)
+                }
+            }
+            image_roc$setState(parent_state)
+
+            if (self$options$show_roc_table && requireNamespace("pROC", quietly = TRUE)) {
+                rocTable <- self$results$rocTable
+                rocTable$deleteRows()
+                mult <- if (self$options$roc_unit == "percent") 100 else 1
+
+                if (!ctx$is_multinomial) {
+                    private$.addLmrRocRow(rocTable, .("Training"), ctx$y_target, full_res$train_prob, mult)
+                    if (partition == "holdout" && !is.null(val_res$val_prob)) {
+                        private$.addLmrRocRow(rocTable, .("Hold-out Validation"), val_res$val_y, val_res$val_prob, mult)
+                    } else if (partition %in% c("kfold", "repeated_kfold") && !is.null(val_res$cv_prob)) {
+                        lbl <- if (partition == "kfold") .("K-Fold CV") else .("Repeated Stratified CV")
+                        private$.addLmrRocRow(rocTable, lbl, val_res$cv_y, val_res$cv_prob, mult)
+                    }
+                } else {
+                    for (i in seq_along(y_levels)) {
+                        class_label <- y_levels[i]
+                        y_bin <- ifelse(ctx$y_target == class_label, 1, 0)
+                        prob_bin <- full_res$train_prob[, class_label]
+                        private$.addLmrRocRow(rocTable, jmvcore::format(.("{class} vs Rest – {subset}"), class = class_label, subset = .("Train")), y_bin, prob_bin, mult)
+
+                        if (partition == "holdout" && !is.null(val_res$val_prob) && !is.null(val_res$val_y)) {
+                            if ((is.matrix(val_res$val_prob) || is.data.frame(val_res$val_prob)) && class_label %in% colnames(val_res$val_prob)) {
+                                val_y_bin <- ifelse(val_res$val_y == class_label, 1, 0)
+                                val_prob_bin <- val_res$val_prob[, class_label]
+                                private$.addLmrRocRow(rocTable, jmvcore::format(.("{class} vs Rest – {subset}"), class = class_label, subset = .("Val")), val_y_bin, val_prob_bin, mult)
+                            }
+                        } else if (partition %in% c("kfold", "repeated_kfold") && !is.null(val_res$cv_prob) && !is.null(val_res$cv_y)) {
+                            if ((is.matrix(val_res$cv_prob) || is.data.frame(val_res$cv_prob)) && class_label %in% colnames(val_res$cv_prob)) {
+                                cv_y_bin <- ifelse(val_res$cv_y == class_label, 1, 0)
+                                cv_prob_bin <- val_res$cv_prob[, class_label]
+                                lbl <- if (partition == "kfold") .("CV") else .("Repeated CV")
+                                private$.addLmrRocRow(rocTable, jmvcore::format(.("{class} vs Rest – {subset}"), class = class_label, subset = lbl), cv_y_bin, cv_prob_bin, mult)
+                            }
                         }
                     }
                 }
-                image_roc$setState(parent_state)
-                
-                # Populate ROC Table
-                if (self$options$show_roc_table && requireNamespace("pROC", quietly = TRUE)) {
-                    rocTable <- self$results$rocTable
-                    rocTable$deleteRows()
-                    
-                    is_pct <- self$options$roc_unit == "percent"
-                    mult <- if (is_pct) 100 else 1
-                    
-                    add_roc_row <- function(row_name, y_true, y_prob) {
-                        tryCatch({
-                            if (is.null(y_true) || is.null(y_prob)) {
-                                self$results$insert(1, jmvcore::Notice$new(self$options,
-                                    name = paste0("rocWarn_null_", gsub("[^a-zA-Z0-9]", "_", row_name)),
-                                    type = jmvcore::NoticeType$WARNING,
-                                    content = jmvcore::format(.("ROC evaluation for '{part}' skipped: predicted probabilities or true labels are missing."), part = row_name)
-                                ))
-                                return()
-                            }
-                            
-                            # Aggressively coerce to plain numeric vector
-                            y_true <- as.double(as.vector(drop(unlist(y_true))))
-                            y_prob <- as.double(as.vector(drop(unlist(y_prob))))
-                            
-                            complete_idx <- !is.na(y_true) & !is.na(y_prob)
-                            if (length(y_true) != length(y_prob) || sum(complete_idx) < 2) {
-                                self$results$insert(1, jmvcore::Notice$new(self$options,
-                                    name = paste0("rocWarn_dim_", gsub("[^a-zA-Z0-9]", "_", row_name)),
-                                    type = jmvcore::NoticeType$WARNING,
-                                    content = jmvcore::format(.("ROC evaluation for '{part}' skipped: insufficient valid observations."), part = row_name)
-                                ))
-                                return()
-                            }
-                            y_t <- y_true[complete_idx]
-                            y_p <- y_prob[complete_idx]
-                            
-                            r <- try(pROC::roc(y_t, y_p, quiet = TRUE), silent = TRUE)
-                            if (inherits(r, "try-error")) {
-                                self$results$insert(1, jmvcore::Notice$new(self$options,
-                                    name = paste0("rocWarn_", gsub("[^a-zA-Z0-9]", "_", row_name)),
-                                    type = jmvcore::NoticeType$WARNING,
-                                    content = jmvcore::format(.("ROC analysis for '{part}' could not be computed: {err}"), part = row_name, err = as.character(r))
-                                ))
-                                return()
-                            }
-                            
-                            auc_val <- as.numeric(pROC::auc(r)) * mult
-                            
-                            coords <- try(pROC::coords(r, x="best", best.method="youden", ret=c("threshold", "specificity", "sensitivity")), silent=TRUE)
-                            if (inherits(coords, "try-error")) {
-                                self$results$insert(1, jmvcore::Notice$new(self$options,
-                                    name = paste0("rocCoordWarn_", gsub("[^a-zA-Z0-9]", "_", row_name)),
-                                    type = jmvcore::NoticeType$WARNING,
-                                    content = jmvcore::format(.("Optimal cutoff for '{part}' could not be computed: {err}"), part = row_name, err = as.character(coords))
-                                ))
-                                return()
-                            }
-                            
-                            # pROC::coords returns data.frame in newer versions, matrix in older
-                            if (is.data.frame(coords)) {
-                                cutoff <- as.numeric(coords[1, "threshold"])
-                                sp     <- as.numeric(coords[1, "specificity"]) * mult
-                                se     <- as.numeric(coords[1, "sensitivity"]) * mult
-                            } else {
-                                if (is.matrix(coords)) {
-                                    coords <- coords[1, ]
-                                }
-                                cutoff <- as.numeric(coords["threshold"])
-                                sp     <- as.numeric(coords["specificity"]) * mult
-                                se     <- as.numeric(coords["sensitivity"]) * mult
-                            }
-                            
-                            direction <- as.character(r$direction)
-                            auc_val <- as.numeric(auc_val)
-                            
-                            rocTable$addRow(rowKey = row_name, values = list(
-                                part = as.character(row_name),
-                                auc = auc_val,
-                                cutoff = cutoff,
-                                se = se,
-                                sp = sp,
-                                direction = direction
-                            ))
-                        }, error = function(e) {
-                            self$results$insert(1, jmvcore::Notice$new(self$options,
-                                name = paste0("rocWarn_", gsub("[^a-zA-Z0-9]", "_", row_name)),
-                                type = jmvcore::NoticeType$WARNING,
-                                content = jmvcore::format(.("ROC table calculation for '{part}' failed: {err}"), part = row_name, err = conditionMessage(e))
-                            ))
-                        })
-                    }
-                    
-                    if (!is_multinomial) {
-                        add_roc_row(.("Training"), y_target, train_prob)
-                        if (partition == "holdout" && !is.null(val_prob)) {
-                            add_roc_row(.("Hold-out Validation"), val_y, val_prob)
-                        } else if (partition %in% c("kfold", "repeated_kfold") && !is.null(cv_prob)) {
-                            lbl <- if (partition == "kfold") .("K-Fold CV") else .("Repeated Stratified CV")
-                            add_roc_row(lbl, cv_y, cv_prob)
-                        }
-                    } else {
-                        num_classes <- length(y_levels)
-                        for (i in 1:num_classes) {
-                            class_label <- y_levels[i]
-                            
-                            # Training
-                            y_bin <- ifelse(y_target == class_label, 1, 0)
-                            prob_bin <- train_prob[, class_label]
-                            add_roc_row(jmvcore::format(.("{class} vs Rest – {subset}"), class = class_label, subset = .("Train")), y_bin, prob_bin)
-                            
-                            # Validation / CV
-                            if (partition == "holdout" && !is.null(val_prob) && !is.null(val_y)) {
-                                if ((is.matrix(val_prob) || is.data.frame(val_prob)) && class_label %in% colnames(val_prob)) {
-                                    val_y_bin <- ifelse(val_y == class_label, 1, 0)
-                                    val_prob_bin <- val_prob[, class_label]
-                                    add_roc_row(jmvcore::format(.("{class} vs Rest – {subset}"), class = class_label, subset = .("Val")), val_y_bin, val_prob_bin)
-                                }
-                            } else if (partition %in% c("kfold", "repeated_kfold") && !is.null(cv_prob) && !is.null(cv_y)) {
-                                if ((is.matrix(cv_prob) || is.data.frame(cv_prob)) && class_label %in% colnames(cv_prob)) {
-                                    cv_y_bin <- ifelse(cv_y == class_label, 1, 0)
-                                    cv_prob_bin <- cv_prob[, class_label]
-                                    lbl <- if (partition == "kfold") .("CV") else .("Repeated CV")
-                                    add_roc_row(jmvcore::format(.("{class} vs Rest – {subset}"), class = class_label, subset = lbl), cv_y_bin, cv_prob_bin)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    self$results$rocTable$deleteRows()
-                }
+            } else {
+                self$results$rocTable$deleteRows()
             }
         },
         
@@ -1330,6 +1239,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             try(coeff_table$addFootnote(col = "level", note = ref_msg, rowNo = 1), silent = TRUE)
             if (isTRUE(self$options$firth) && !is_multinomial) {
                 firth_note <- .("<b>Firth's penalized likelihood</b> (Firth, 1993) reduces small-sample bias and addresses separation. Parameters are estimated by penalized maximum likelihood; confidence intervals, p-values, and signed z-statistics (sign(coef) * sqrt(chisq)) are based on profile penalized likelihood ratio tests.")
+                try(coeff_table$setRefs(c("firth1993", "logistf")), silent = TRUE)
                 try(coeff_table$setNote('firth_note', firth_note), silent = TRUE)
                 if (self$options$method %in% c("forward", "backward")) {
                     firth_step_note <- .("Stepwise feature selection is performed using standard maximum likelihood (AIC) before refitting the final model with Firth's penalized likelihood.")
@@ -1338,6 +1248,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     try(coeff_table$setNote('firth_step_note', NULL), silent = TRUE)
                 }
             } else {
+                try(coeff_table$setRefs(character(0)), silent = TRUE)
                 try(coeff_table$setNote('firth_note', NULL), silent = TRUE)
                 try(coeff_table$setNote('firth_step_note', NULL), silent = TRUE)
             }
@@ -1346,6 +1257,12 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 try(coeff_table$setNote('fallback_note', fallback_note), silent = TRUE)
             } else {
                 try(coeff_table$setNote('fallback_note', NULL), silent = TRUE)
+            }
+            if (self$options$method != "manual" && !isTRUE(private$.step_fallback)) {
+                post_sel_note <- .("Post-selection inference: standard errors, p-values, and confidence intervals are conditional on data-driven feature selection from the same dataset and may be optimistic.")
+                try(coeff_table$setNote('post_selection_note', post_sel_note), silent = TRUE)
+            } else {
+                try(coeff_table$setNote('post_selection_note', NULL), silent = TRUE)
             }
         },
         
@@ -1364,7 +1281,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 "elastic" = jmvcore::format(.("ElasticNet (α={alpha}, {penalty})"), alpha = alpha, penalty = toupper(lasso_choice))
             )
             if (isTRUE(self$options$firth) && !is_multinomial) {
-                method_lbl <- paste0(method_lbl, " + ", .("Firth's penalized likelihood"))
+                method_lbl <- jmvcore::format(.("{method} + Firth's penalized likelihood"), method = method_lbl)
             }
             
             val_lbl <- switch(
@@ -1376,56 +1293,30 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             
             info_table <- self$results$infoTable
             
-            # Show holdout or cross-validation correctly in vertical table
+            # Show holdout or cross-validation correctly with native numeric columns
+            to_num <- function(x) {
+                if (is.null(x) || length(x) == 0 || is.na(x)) return(NA_real_)
+                as.numeric(x)
+            }
             if (partition == "holdout") {
-                v_acc <- val_acc
-                c_acc <- NA
-                v_auc <- val_auc
+                v_acc <- to_num(val_acc)
+                c_acc <- NA_real_
+                v_auc <- to_num(val_auc)
             } else {
-                v_acc <- NA
-                c_acc <- cv_acc
-                v_auc <- cv_auc
+                v_acc <- NA_real_
+                c_acc <- to_num(cv_acc)
+                v_auc <- to_num(cv_auc)
             }
-            
-            metrics <- c(
-                .("Selection"),
-                .("Validation"),
-                .("Train Acc (%)"),
-                .("Hold-out Acc (%)"),
-                .("CV Acc (%)"),
-                .("Train AUC"),
-                .("Val / CV AUC")
-            )
-            
-            fmt_val <- function(val, is_pct = FALSE, is_auc = FALSE) {
-                if (is.null(val) || is.na(val)) return("-")
-                if (is.numeric(val)) {
-                    if (is_pct) {
-                        return(sprintf("%.1f%%", val))
-                    } else if (is_auc) {
-                        return(sprintf("%.3f", val))
-                    }
-                    return(as.character(val))
-                }
-                return(as.character(val))
-            }
-            
-            values <- c(
-                method_lbl,
-                val_lbl,
-                fmt_val(train_acc, is_pct = TRUE),
-                fmt_val(v_acc, is_pct = TRUE),
-                fmt_val(c_acc, is_pct = TRUE),
-                fmt_val(train_auc, is_auc = TRUE),
-                fmt_val(v_auc, is_auc = TRUE)
-            )
-            
-            for (i in 1:7) {
-                info_table$setRow(rowNo = i, values = list(
-                    metric = metrics[i],
-                    value = values[i]
-                ))
-            }
+
+            info_table$setRow(rowNo = 1, values = list(
+                selection = method_lbl,
+                validation = val_lbl,
+                trainAcc = to_num(train_acc),
+                valAcc = v_acc,
+                cvAcc = c_acc,
+                trainAuc = to_num(train_auc),
+                valAuc = v_auc
+            ))
             
             # Find selected factors and covariates
             selected_covs <- c()
@@ -1446,7 +1337,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             covs_str <- if (length(selected_covs) > 0) paste(selected_covs, collapse = ", ") else .("None")
             
             msg <- jmvcore::format(.("Selected Factors: {factors}; Selected Covariates: {covs}"), factors = factors_str, covs = covs_str)
-            info_table$addFootnote(col = "metric", note = msg, rowNo = 1)
+            info_table$addFootnote(col = "selection", note = msg, rowNo = 1)
             
             if (isTRUE(self$options$firth) && !is_multinomial) {
                 firth_info_note <- .("<b>Firth's penalized likelihood</b>: Applies a penalty (Jeffreys prior) to eliminate small-sample bias and prevent infinite odds ratios when events are rare or data are separated.")
@@ -1634,7 +1525,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 defaultTrainColor = "#3366B2",
                 defaultCvColor = "#46B233",
                 mainTitle = .("ROC curves"),
-                kfoldLabel = .("K-Fold CV (AUC =")
+                kfoldLabel = .("K-Fold CV (AUC = {auc})")
             )
         },
         
@@ -1760,7 +1651,17 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 )
             }
             
-            p <- p + ggplot2::geom_point(ggplot2::aes(fill = Group), color = "white", shape = 21, size = 4, stroke = 0.5) +
+            bg_col <- if (!is.null(theme) && !is.null(theme$fill) && length(theme$fill) >= 1L) theme$fill[1] else "#FFFFFF"
+            pal_theme <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
+            ggtheme_obj <- if (is.null(ggtheme)) {
+                ggplot2::theme_bw()
+            } else if (is.list(ggtheme) && !inherits(ggtheme, "theme")) {
+                ggtheme[[1]]
+            } else {
+                ggtheme
+            }
+
+            p <- p + ggplot2::geom_point(ggplot2::aes(fill = Group), color = bg_col, shape = 21, size = 4, stroke = 0.5) +
                 ggplot2::coord_flip()
                 
             # Set axis labels and title with logarithmic indicator if applicable
@@ -1775,14 +1676,12 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     y = y_label,
                     title = .("Forest Plot of Odds Ratios")
                 ) +
-                ggplot2::theme_bw() +
+                ggtheme_obj +
                 ggplot2::theme(
                     plot.title = ggplot2::element_text(face = "bold", size = 16, hjust = 0.5),
                     axis.title = ggplot2::element_text(size = 14),
                     axis.text = ggplot2::element_text(size = 12),
-                    legend.text = ggplot2::element_text(size = 12),
-                    panel.grid.major = ggplot2::element_line(linetype = "dashed", color = "#e0e0e0"),
-                    panel.grid.minor = ggplot2::element_blank()
+                    legend.text = ggplot2::element_text(size = 12)
                 )
             
             if (show_forest_log) {
@@ -1794,15 +1693,26 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             n_groups <- length(unique(df$Group))
             pal <- self$options$palBrewer
             if (n_groups > 1) {
-                if (pal != "none") {
-                    cols <- try(RColorBrewer::brewer.pal(n = max(3, n_groups), name = pal)[1:n_groups], silent = TRUE)
-                    if (!inherits(cols, "try-error") && !any(is.na(cols))) {
-                        p <- p + ggplot2::scale_color_manual(values = cols) + ggplot2::scale_fill_manual(values = cols)
+                if (!is.null(pal) && pal != "none") {
+                    max_c <- RColorBrewer::brewer.pal.info[pal, "maxcolors"]
+                    if (!is.na(max_c)) {
+                        base_cols <- RColorBrewer::brewer.pal(n = max(3L, min(n_groups, max_c)), name = pal)
+                        cols <- if (n_groups <= length(base_cols)) base_cols[seq_len(n_groups)] else grDevices::colorRampPalette(base_cols)(n_groups)
+                    } else {
+                        cols <- jmvcore::colorPalette(n = n_groups, pal = pal_theme, type = "fill")
                     }
+                } else {
+                    cols <- jmvcore::colorPalette(n = n_groups, pal = pal_theme, type = "fill")
                 }
-                p <- p + ggplot2::theme(legend.position = "bottom", legend.title = ggplot2::element_blank())
+                p <- p + ggplot2::scale_color_manual(values = cols) + ggplot2::scale_fill_manual(values = cols) +
+                    ggplot2::theme(legend.position = "bottom", legend.title = ggplot2::element_blank())
             } else {
-                p <- p + ggplot2::scale_color_manual(values = "#3366B2") + ggplot2::scale_fill_manual(values = "#3366B2") +
+                single_col <- if (!is.null(pal) && pal != "none") {
+                    RColorBrewer::brewer.pal(n = 3L, name = pal)[1]
+                } else {
+                    jmvcore::colorPalette(n = 1L, pal = pal_theme, type = "fill")[1]
+                }
+                p <- p + ggplot2::scale_color_manual(values = single_col) + ggplot2::scale_fill_manual(values = single_col) +
                     ggplot2::theme(legend.position = "none")
             }
             

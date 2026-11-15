@@ -225,7 +225,7 @@ mUIResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         super$initialize(
                             options=options,
                             name="stat",
-                            title="Intervals Estimation")
+                            title="Interval Estimation")
                         self$add(jmvcore::Table$new(
                             options=options,
                             name="uistat",

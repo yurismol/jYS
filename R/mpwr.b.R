@@ -4,6 +4,21 @@ mPWRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
     "mPWRClass",
     inherit = mPWRBase,
     private = list(
+        .getPwrColors = function(n, theme = NULL) {
+            pal_name <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
+            jmvcore::colorPalette(n = max(1L, as.integer(n)), pal = pal_name, type = "fill")
+        },
+
+        .getPwrGGTheme = function(ggtheme) {
+            if (is.null(ggtheme)) {
+                ggplot2::theme_bw()
+            } else if (is.list(ggtheme) && !inherits(ggtheme, "theme")) {
+                ggtheme[[1]]
+            } else {
+                ggtheme
+            }
+        },
+
         .normalizeDesign = function(design) {
             if (identical(design, "one_sample")) return("one.sample")
             if (identical(design, "one_sample_np")) return("one.sample_np")
@@ -378,8 +393,6 @@ mPWRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             var_ratio <- self$options$var_ratio
             margin    <- self$options$margin
 
-            if (!private$.validateMarginAndAlt(design, alt, margin, calc, es)) return(FALSE)
-
             is_cor       <- design %in% c("onecor", "onecor_np")
             is_spearman  <- design == "onecor_np"
             are_spearman <- 0.912
@@ -605,8 +618,6 @@ mPWRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             var_ratio <- self$options$var_ratio
             margin    <- self$options$margin
 
-            if (!private$.validateMarginAndAlt(design, alt, margin, calc, es)) return(FALSE)
-
             is_cor       <- design %in% c("onecor", "onecor_np")
             is_spearman  <- design == "onecor_np"
             are_spearman <- 0.912
@@ -780,18 +791,15 @@ mPWRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             df_plot <- na.omit(data.frame(N = n_seq, Power = pwr_seq))
             if (nrow(df_plot) == 0) return(FALSE)
             
+            cols <- private$.getPwrColors(2L, theme)
             p <- ggplot2::ggplot(df_plot, ggplot2::aes(x = N, y = Power)) +
-                ggplot2::geom_line(color = "#3366B2", linewidth = 1.2) +
-                ggplot2::geom_point(color = "#3366B2", size = 2) +
-                ggplot2::geom_hline(yintercept = target_pwr, linetype = "dashed", color = "#E54028", linewidth = 0.8) +
-                ggplot2::geom_vline(xintercept = target_plot_n, linetype = "dashed", color = "#E54028", linewidth = 0.8) +
+                ggplot2::geom_line(color = cols[1], linewidth = 1.2) +
+                ggplot2::geom_point(color = cols[1], size = 2) +
+                ggplot2::geom_hline(yintercept = target_pwr, linetype = "dashed", color = cols[2], linewidth = 0.8) +
+                ggplot2::geom_vline(xintercept = target_plot_n, linetype = "dashed", color = cols[2], linewidth = 0.8) +
                 ggplot2::labs(title = .("Power Curve"), x = x_label, y = .("Power")) +
-                ggplot2::scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.1)) + 
-                ggtheme +
-                ggplot2::theme(
-                    panel.grid.major = ggplot2::element_line(color = "#EAEAEA", linewidth = 0.5),
-                    panel.grid.minor = ggplot2::element_line(color = "#F5F5F5", linewidth = 0.25)
-                )
+                ggplot2::scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.1)) +
+                private$.getPwrGGTheme(ggtheme)
             
             print(p)
             return(TRUE)
@@ -812,8 +820,6 @@ mPWRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             n_ratio   <- self$options$n_ratio
             var_ratio <- self$options$var_ratio
             margin    <- self$options$margin
-
-            if (!private$.validateMarginAndAlt(design, alt, margin, calc, es)) return(FALSE)
 
             is_cor       <- design %in% c("onecor", "onecor_np")
             is_spearman  <- design == "onecor_np"
@@ -983,18 +989,15 @@ mPWRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (nrow(df_plot) == 0) return(FALSE)
             
             x_label <- if (design == "survival") .("Hazard Ratio") else .("Effect size")
+            cols <- private$.getPwrColors(2L, theme)
             p <- ggplot2::ggplot(df_plot, ggplot2::aes(x = ES, y = Power)) +
-                ggplot2::geom_line(color = "#3366B2", linewidth = 1.2) +
-                ggplot2::geom_point(color = "#3366B2", size = 2) +
-                ggplot2::geom_hline(yintercept = target_pwr, linetype = "dashed", color = "#E54028", linewidth = 0.8) +
-                ggplot2::geom_vline(xintercept = arg_d, linetype = "dashed", color = "#E54028", linewidth = 0.8) +
+                ggplot2::geom_line(color = cols[1], linewidth = 1.2) +
+                ggplot2::geom_point(color = cols[1], size = 2) +
+                ggplot2::geom_hline(yintercept = target_pwr, linetype = "dashed", color = cols[2], linewidth = 0.8) +
+                ggplot2::geom_vline(xintercept = arg_d, linetype = "dashed", color = cols[2], linewidth = 0.8) +
                 ggplot2::labs(title = .("Power by Effect Size"), x = x_label, y = .("Power")) +
-                ggplot2::scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.1)) + 
-                ggtheme +
-                ggplot2::theme(
-                    panel.grid.major = ggplot2::element_line(color = "#EAEAEA", linewidth = 0.5),
-                    panel.grid.minor = ggplot2::element_line(color = "#F5F5F5", linewidth = 0.25)
-                )
+                ggplot2::scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.1)) +
+                private$.getPwrGGTheme(ggtheme)
             
             print(p)
             return(TRUE)
@@ -1015,8 +1018,6 @@ mPWRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             n_ratio   <- self$options$n_ratio
             var_ratio <- self$options$var_ratio
             margin    <- self$options$margin
-
-            if (!private$.validateMarginAndAlt(design, alt, margin, calc, es)) return(FALSE)
 
             is_cor       <- design %in% c("onecor", "onecor_np")
             is_spearman  <- design == "onecor_np"
@@ -1230,17 +1231,14 @@ mPWRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (nrow(df_plot) == 0) return(FALSE)
             
             x_label <- if (design == "survival") .("Hazard Ratio") else .("Effect size")
+            cols <- private$.getPwrColors(2L, theme)
             p <- ggplot2::ggplot(df_plot, ggplot2::aes(x = ES, y = N)) +
-                ggplot2::geom_line(color = "#3366B2", linewidth = 1.2) +
-                ggplot2::geom_point(color = "#3366B2", size = 2) +
-                ggplot2::geom_hline(yintercept = target_plot_n, linetype = "dashed", color = "#E54028", linewidth = 0.8) +
-                ggplot2::geom_vline(xintercept = arg_d, linetype = "dashed", color = "#E54028", linewidth = 0.8) +
+                ggplot2::geom_line(color = cols[1], linewidth = 1.2) +
+                ggplot2::geom_point(color = cols[1], size = 2) +
+                ggplot2::geom_hline(yintercept = target_plot_n, linetype = "dashed", color = cols[2], linewidth = 0.8) +
+                ggplot2::geom_vline(xintercept = arg_d, linetype = "dashed", color = cols[2], linewidth = 0.8) +
                 ggplot2::labs(title = .("N by Effect Size"), x = x_label, y = y_label) +
-                ggtheme +
-                ggplot2::theme(
-                    panel.grid.major = ggplot2::element_line(color = "#EAEAEA", linewidth = 0.5),
-                    panel.grid.minor = ggplot2::element_line(color = "#F5F5F5", linewidth = 0.25)
-                )
+                private$.getPwrGGTheme(ggtheme)
             
             print(p)
             return(TRUE)
@@ -1260,8 +1258,6 @@ mPWRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             n_ratio   <- self$options$n_ratio
             var_ratio <- self$options$var_ratio
             margin    <- self$options$margin
-
-            if (!private$.validateMarginAndAlt(design, alt, margin, calc, es)) return(FALSE)
 
             is_cor       <- design %in% c("onecor", "onecor_np")
             is_spearman  <- design == "onecor_np"
@@ -1410,13 +1406,8 @@ mPWRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 ggplot2::geom_line(linewidth = 1.2) +
                 ggplot2::labs(title = .("Power by Effect Size and Alpha"), x = x_label, y = .("Power")) +
                 ggplot2::scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.1)) +
-                ggplot2::scale_color_manual(values = c("0.05" = "#3366B2", "0.01" = "#E54028", "0.005" = "#56B4E9")) +
-                ggtheme +
-                ggplot2::theme(
-                    legend.position = "bottom",
-                    panel.grid.major = ggplot2::element_line(color = "#EAEAEA", linewidth = 0.5),
-                    panel.grid.minor = ggplot2::element_line(color = "#F5F5F5", linewidth = 0.25)
-                )
+                (if (is.null(ggtheme)) private$.getPwrGGTheme(ggtheme) else ggtheme) +
+                ggplot2::theme(legend.position = "bottom")
             
             print(p)
             return(TRUE)

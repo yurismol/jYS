@@ -32,7 +32,7 @@ mMLPOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             roc_x = "1spec",
             roc_unit = "percent",
             multiclass_roc_type = "combined",
-            palBrewer = "Dark2",
+            palBrewer = "none",
             seed = 42, ...) {
 
             super$initialize(
@@ -200,7 +200,7 @@ mMLPOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "Set1",
                     "Set2",
                     "Set3"),
-                default="Dark2")
+                default="none")
             private$..seed <- jmvcore::OptionInteger$new(
                 "seed",
                 seed,
@@ -338,7 +338,7 @@ mMLPResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 options=options,
                 name="infoTable",
                 title="Model Information & Accuracy",
-                rows=6,
+                rows=1,
                 clearWith=list(
                     "dep",
                     "covs",
@@ -354,13 +354,31 @@ mMLPResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "cv_folds"),
                 columns=list(
                     list(
-                        `name`="metric", 
-                        `title`="Metric", 
+                        `name`="arch", 
+                        `title`="Hidden Layers", 
                         `type`="text"),
                     list(
-                        `name`="value", 
-                        `title`="Value", 
-                        `type`="text"))))
+                        `name`="decay", 
+                        `title`="Weight Decay", 
+                        `type`="number"),
+                    list(
+                        `name`="maxit", 
+                        `title`="Max Iterations", 
+                        `type`="integer"),
+                    list(
+                        `name`="trainAcc", 
+                        `title`="Training Accuracy (%)", 
+                        `type`="number"),
+                    list(
+                        `name`="valAcc", 
+                        `title`="Hold-out Accuracy (%)", 
+                        `type`="number", 
+                        `visible`="(partition == 'holdout')"),
+                    list(
+                        `name`="cvAcc", 
+                        `title`="K-Fold CV Accuracy (%)", 
+                        `type`="number", 
+                        `visible`="(partition == 'kfold')"))))
             self$add(jmvcore::Table$new(
                 options=options,
                 name="importanceTable",
@@ -831,7 +849,7 @@ mMLP <- function(
     roc_x = "1spec",
     roc_unit = "percent",
     multiclass_roc_type = "combined",
-    palBrewer = "Dark2",
+    palBrewer = "none",
     seed = 42) {
 
     if ( ! requireNamespace("jmvcore", quietly=TRUE))

@@ -40,7 +40,7 @@ items:
                 title: "D\u00B2"
                 type: number
               - name: df
-                title: Degree of Freedom (df)
+                title: Degrees of Freedom (df)
                 type: integer
               - name: mpat
                 title: Missing Patterns

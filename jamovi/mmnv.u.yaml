@@ -9,13 +9,13 @@ children:
     stretchFactor: 1
     children:
       - type: TargetLayoutBox
-        label: Repeated Measures Cells (Within-Subjects)
+        label: Repeated measures cells (within-subjects)
         children:
           - type: VariablesListBox
             name: rmCells
             isTarget: true
       - type: TargetLayoutBox
-        label: Between-Subjects Factors
+        label: Between-subjects factors
         children:
           - type: VariablesListBox
             name: between
@@ -29,7 +29,7 @@ children:
             isTarget: true
             height: small
   - type: CollapseBox
-    label: Repeated Measures Design & Contrasts
+    label: Repeated measures design & contrasts
     collapsed: false
     stretchFactor: 1
     children:
@@ -39,7 +39,7 @@ children:
       - type: ComboBox
         name: contrastType
   - type: CollapseBox
-    label: Multivariate Tests
+    label: Multivariate tests
     collapsed: false
     stretchFactor: 1
     children:
@@ -55,7 +55,7 @@ children:
           - type: CheckBox
             name: testRoy
   - type: CollapseBox
-    label: Univariate Tests & Contrasts
+    label: Univariate tests & contrasts
     collapsed: false
     stretchFactor: 1
     children:
@@ -71,7 +71,7 @@ children:
           - type: CheckBox
             name: showContrastsTable
   - type: CollapseBox
-    label: Assumptions & Diagnostics
+    label: Assumptions & diagnostics
     collapsed: true
     stretchFactor: 1
     children:
@@ -83,7 +83,7 @@ children:
           - type: CheckBox
             name: showOutlierPlot
   - type: CollapseBox
-    label: Descriptives & Plots
+    label: Descriptives & plots
     collapsed: false
     stretchFactor: 1
     children:

@@ -27,7 +27,7 @@ mROCOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             sepROC = FALSE,
             splitROC = FALSE,
             showTable = FALSE,
-            palBrewer = "Dark2", ...) {
+            palBrewer = "none", ...) {
 
             super$initialize(
                 package="jYS",
@@ -160,7 +160,7 @@ mROCOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "Set1",
                     "Set2",
                     "Set3"),
-                default="Dark2")
+                default="none")
 
             self$.addOption(private$..vars)
             self$.addOption(private$..class)
@@ -279,9 +279,16 @@ mROCResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         `title`="AUC", 
                         `type`="number"),
                     list(
-                        `name`="auc_ci", 
-                        `title`="CI", 
-                        `type`="text", 
+                        `name`="ciLower", 
+                        `title`="Lower", 
+                        `type`="number", 
+                        `superTitle`="CI", 
+                        `visible`="(ciAUC)"),
+                    list(
+                        `name`="ciUpper", 
+                        `title`="Upper", 
+                        `type`="number", 
+                        `superTitle`="CI", 
                         `visible`="(ciAUC)"),
                     list(
                         `name`="cutoff", 
@@ -488,7 +495,7 @@ mROC <- function(
     sepROC = FALSE,
     splitROC = FALSE,
     showTable = FALSE,
-    palBrewer = "Dark2") {
+    palBrewer = "none") {
 
     if ( ! requireNamespace("jmvcore", quietly=TRUE))
         stop("mROC requires jmvcore to be installed (restart may be required)")

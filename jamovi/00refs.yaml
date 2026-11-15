@@ -84,8 +84,8 @@ refs:
         author: Hellen, N.
         year: 2025
         title: 'missr: Classify Missing Data as MCAR, MAR, or MNAR'
-        publisher: '[R package]. Retrieved from https://CRAN.R-project.org/package=missr'
-        url: https://CRAN.R-project.org/package=missr
+        publisher: '[R package]. Retrieved from https://github.com/NoahHellen/missr'
+        url: https://github.com/NoahHellen/missr
 
     ggmice:
         type: 'article'
@@ -137,8 +137,8 @@ refs:
         author: Bulus, M.
         year: 2025
         title: "pwrss: Statistical Power and Sample Size Calculation Tools"
-        publisher: '[R package]. Retrieved from https://CRAN.R-project.org/package=pwrss'
-        url: https://CRAN.R-project.org/package=pwrss
+        publisher: '[R package]. Retrieved from https://github.com/metinbulus/pwrss'
+        url: https://github.com/metinbulus/pwrss
 
     bulus_2024:
         type: 'article'
@@ -239,14 +239,6 @@ refs:
         year: 2024
         publisher: '[R package]. Retrieved from https://CRAN.R-project.org/package=survival'
         url: https://CRAN.R-project.org/package=survival
-
-    ggsurvfit:
-        type: 'software'
-        title: "ggsurvfit: Flexible Measurement and Visualization of Survival Data"
-        author: Sjoberg, D. D.
-        year: 2024
-        publisher: '[R package]. Retrieved from https://CRAN.R-project.org/package=ggsurvfit'
-        url: https://CRAN.R-project.org/package=ggsurvfit
 
     kaplan1958:
         type: 'article'
@@ -444,39 +436,6 @@ refs:
         pages: 843–864
         url: https://doi.org/10.1080/10543406.2013.789889
 
-    mcmahon2021:
-        type: 'article'
-        author: McMahon, M. E., Abbott, A., Babayan, Y., Carhart, J., Diaz, D. A., et al.
-        year: 2021
-        title: "Considerations for Updates to ICH Q1 and Q5C Stability Guidelines: Embracing Current Technology and Risk Assessment Strategies"
-        publisher: "The AAPS Journal"
-        volume: 23
-        issue: 6
-        pages: '112'
-        url: https://doi.org/10.1208/s12248-021-00641-6
-
-    gonzalez2022:
-        type: 'article'
-        author: González-González, O., Ramirez, I. O., Ramirez, B. I., O'Connell, P., et al.
-        year: 2022
-        title: "Drug Stability: ICH versus Accelerated Predictive Stability Studies"
-        publisher: "Pharmaceutics"
-        volume: 14
-        issue: 11
-        pages: '2324'
-        url: https://doi.org/10.3390/pharmaceutics14112324
-
-    cordero2024:
-        type: 'article'
-        author: Cordero, M., Meinfelder, F., & Eilert, T.
-        year: 2024
-        title: "A Modern Approach to Stability Studies via Bayesian Linear Mixed Models Incorporating Auxiliary Effects"
-        publisher: "Journal of Pharmaceutical Sciences"
-        volume: 113
-        issue: 7
-        pages: 1832–1841
-        url: https://doi.org/10.1016/j.xphs.2024.02.020
-
     waterman2005:
         type: 'article'
         author: Waterman, K. C., Adami, R. C., Alsante, K. M., Antipas, A. S., et al.
@@ -591,17 +550,6 @@ refs:
         pages: 894–908
         url: https://doi.org/10.1080/01621459.1974.10480224
 
-    friendly2007:
-        type: 'article'
-        author: Friendly, M.
-        year: 2007
-        title: "HE plots for multivariate general linear models"
-        publisher: "Journal of Computational and Graphical Statistics"
-        volume: 16
-        issue: 2
-        pages: 421–444
-        url: https://doi.org/10.1198/106186007X208407
-
     firth1993:
         type: 'article'
         author: Firth, D.
@@ -628,6 +576,68 @@ refs:
         title: "coxphf: Cox Regression with Firth's Penalized Likelihood"
         publisher: '[R package]. Retrieved from https://CRAN.R-project.org/package=coxphf'
         url: https://CRAN.R-project.org/package=coxphf
+
+    austin2009:
+        type: 'article'
+        author: Austin, P. C.
+        year: 2009
+        title: "Balance diagnostics for comparing the distribution of baseline covariates between treatment groups in propensity-score matched samples"
+        publisher: "Statistics in Medicine"
+        volume: 28
+        issue: 25
+        pages: 3083–3107
+        url: https://doi.org/10.1002/sim.3697
+
+    dunn1964:
+        type: 'article'
+        author: Dunn, O. J.
+        year: 1964
+        title: "Multiple comparisons using rank sums"
+        publisher: "Technometrics"
+        volume: 6
+        issue: 3
+        pages: 241–252
+        url: https://doi.org/10.1080/00401706.1964.10490181
+
+    games1976:
+        type: 'article'
+        author: Games, P. A., & Howell, J. F.
+        year: 1976
+        title: "Pairwise multiple comparison procedures with unequal N's and/or variances: A Monte Carlo study"
+        publisher: "Journal of Educational Statistics"
+        volume: 1
+        issue: 2
+        pages: 113–125
+        url: https://doi.org/10.3102/10769986001002113
+
+    dwass1960:
+        type: 'article'
+        author: Dwass, M.
+        year: 1960
+        title: "Some k-sample rank-order tests"
+        publisher: "In: Olkin, I. (Ed.), Contributions to Probability and Statistics. Stanford University Press"
+        pages: 198–202
+
+    steel1960:
+        type: 'article'
+        author: Steel, R. G. D.
+        year: 1960
+        title: "A rank sum test for comparing all pairs of treatments"
+        publisher: "Technometrics"
+        volume: 2
+        issue: 2
+        pages: 197–207
+
+    critchlow1991:
+        type: 'article'
+        author: Critchlow, D. E., & Fligner, M. A.
+        year: 1991
+        title: "On distribution-free multiple comparisons in the one-way analysis of variance"
+        publisher: "Communications in Statistics – Theory and Methods"
+        volume: 20
+        issue: 1
+        pages: 127–139
+        url: https://doi.org/10.1080/03610929108830487
 
 
 

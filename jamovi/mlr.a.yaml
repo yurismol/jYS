@@ -225,7 +225,7 @@ options:
           name:  Set2
         - title: Set3
           name:  Set3
-      default: Dark2
+      default: none
 
     - name: showForest
       title: Forest plot of Odds Ratios

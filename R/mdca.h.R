@@ -22,7 +22,7 @@ mDCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             showCalPlot = FALSE,
             calBins = 10,
             recalibrate = FALSE,
-            palBrewer = "Dark2", ...) {
+            palBrewer = "none", ...) {
 
             super$initialize(
                 package="jYS",
@@ -119,13 +119,14 @@ mDCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 "palBrewer",
                 palBrewer,
                 options=list(
+                    "none",
                     "Dark2",
                     "Set1",
                     "Set2",
                     "Set3",
                     "Paired",
                     "Accent"),
-                default="Dark2")
+                default="none")
 
             self$.addOption(private$..dep)
             self$.addOption(private$..targetLevel)
@@ -475,7 +476,7 @@ mDCA <- function(
     showCalPlot = FALSE,
     calBins = 10,
     recalibrate = FALSE,
-    palBrewer = "Dark2") {
+    palBrewer = "none") {
 
     if ( ! requireNamespace("jmvcore", quietly=TRUE))
         stop("mDCA requires jmvcore to be installed (restart may be required)")

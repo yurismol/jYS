@@ -404,7 +404,43 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
         },
 
-        .dcaPlot = function(image, ggtheme, theme, ...) {
+        .getDcaColors = function(n, theme = NULL) {
+            pal <- self$options$palBrewer
+            if (!is.null(pal) && pal != "none") {
+                max_n <- switch(pal,
+                    "Accent" = 8, "Dark2" = 8, "Paired" = 12, "Pastel1" = 9,
+                    "Set1" = 9, "Set2" = 8, "Set3" = 12, 8)
+                req_n <- max(3, min(n, max_n))
+                cols <- RColorBrewer::brewer.pal(n = req_n, name = pal)
+                if (n > max_n) {
+                    cols <- grDevices::colorRampPalette(cols)(n)
+                }
+                return(cols[seq_len(n)])
+            }
+            pal_theme <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
+            jmvcore::colorPalette(n = max(1L, n), pal = pal_theme, type = "fill")[seq_len(n)]
+        },
+
+        .applyDcaTheme = function(p, ggtheme = NULL, has_manual_scales = FALSE) {
+            theme_part <- if (has_manual_scales) {
+                if (inherits(ggtheme, "theme")) ggtheme else if (is.list(ggtheme) && length(ggtheme) >= 1) ggtheme[[1]] else NULL
+            } else {
+                ggtheme
+            }
+            if (!is.null(theme_part)) {
+                p <- p + theme_part
+            } else {
+                p <- p + ggplot2::theme_bw(base_size = 12)
+            }
+            p + ggplot2::theme(
+                legend.position = "bottom",
+                legend.box = "horizontal",
+                plot.title = ggplot2::element_text(face = "bold", hjust = 0.5),
+                panel.grid.minor = ggplot2::element_blank()
+            )
+        },
+
+        .dcaPlot = function(image, ggtheme = NULL, theme = NULL, ...) {
             res <- image$state
             if (is.null(res)) return(FALSE)
 
@@ -442,15 +478,13 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             y_max <- max(plot_data$NetBenefit, na.rm=TRUE) * 1.15
             if (y_max <= 0) y_max <- 0.1
 
-            pal <- self$options$palBrewer
-            if (is.null(pal) || pal == "none") pal <- "Dark2"
-
             model_names <- names(res$models)
             n_models <- length(model_names)
-            colors <- RColorBrewer::brewer.pal(max(3, n_models), pal)[seq_len(n_models)]
+            colors <- private$.getDcaColors(n_models, theme)
             names(colors) <- model_names
 
-            all_colors <- c("Treat All"="#7F8C8D", "Treat None"="#2C3E50", colors)
+            fg_col <- if (!is.null(theme) && !is.null(theme$color) && length(theme$color) >= 1) theme$color[1] else "#333333"
+            all_colors <- c("Treat All" = "#7F8C8D", "Treat None" = fg_col, colors)
             names(all_colors)[1] <- .("Treat All")
             names(all_colors)[2] <- .("Treat None")
 
@@ -458,7 +492,7 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             names(all_linetypes) <- c(.("Treat All"), .("Treat None"), model_names)
 
             p <- ggplot2::ggplot(plot_data, ggplot2::aes(x=Threshold, y=NetBenefit, color=Strategy, linetype=Strategy)) +
-                ggplot2::geom_line(size=1.0) +
+                ggplot2::geom_line(linewidth=1.0) +
                 ggplot2::scale_color_manual(values=all_colors) +
                 ggplot2::scale_linetype_manual(values=all_linetypes) +
                 ggplot2::coord_cartesian(ylim=c(y_min, y_max)) +
@@ -469,20 +503,14 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     y=.("Net Benefit"),
                     color=.("Strategy / Model"),
                     linetype=.("Strategy / Model")
-                ) +
-                ggplot2::theme_bw(base_size=12) +
-                ggplot2::theme(
-                    legend.position="bottom",
-                    legend.box="horizontal",
-                    plot.title=ggplot2::element_text(face="bold", color="#1B365D", hjust=0.5),
-                    panel.grid.minor=ggplot2::element_blank()
                 )
+            p <- private$.applyDcaTheme(p, ggtheme, has_manual_scales = TRUE)
 
             print(p)
             return(TRUE)
         },
 
-        .avoidedPlot = function(image, ggtheme, theme, ...) {
+        .avoidedPlot = function(image, ggtheme = NULL, theme = NULL, ...) {
             res <- image$state
             if (is.null(res)) return(FALSE)
 
@@ -500,30 +528,29 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (nrow(plot_data) == 0) return(FALSE)
 
             pal <- self$options$palBrewer
-            if (is.null(pal) || pal == "none") pal <- "Dark2"
+            use_manual <- (!is.null(pal) && pal != "none") || is.null(ggtheme)
 
             p <- ggplot2::ggplot(plot_data, ggplot2::aes(x=Threshold, y=Avoided, color=Model)) +
-                ggplot2::geom_line(size=1.0) +
-                ggplot2::scale_color_brewer(palette=pal) +
+                ggplot2::geom_line(linewidth=1.0) +
                 ggplot2::scale_x_continuous(labels=scales::percent_format(accuracy=1)) +
                 ggplot2::labs(
                     title=.("Net Reduction in Interventions"),
                     x=.("Threshold Probability"),
                     y=.("Interventions Avoided (per 100 patients)"),
                     color=.("Model")
-                ) +
-                ggplot2::theme_bw(base_size=12) +
-                ggplot2::theme(
-                    legend.position="bottom",
-                    plot.title=ggplot2::element_text(face="bold", color="#1B365D", hjust=0.5),
-                    panel.grid.minor=ggplot2::element_blank()
                 )
+            if (use_manual) {
+                n_models <- length(names(res$models))
+                cols <- private$.getDcaColors(n_models, theme)
+                p <- p + ggplot2::scale_color_manual(values = cols)
+            }
+            p <- private$.applyDcaTheme(p, ggtheme, has_manual_scales = use_manual)
 
             print(p)
             return(TRUE)
         },
 
-        .calPlot = function(image, ggtheme, theme, ...) {
+        .calPlot = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state)) return(FALSE)
 
@@ -568,14 +595,13 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (nrow(plot_points) == 0) return(FALSE)
 
             pal <- self$options$palBrewer
-            if (is.null(pal) || pal == "none") pal <- "Dark2"
+            use_manual <- (!is.null(pal) && pal != "none") || is.null(ggtheme)
 
             p <- ggplot2::ggplot(plot_points, ggplot2::aes(x=Pred, y=Obs, color=Model)) +
-                ggplot2::geom_abline(intercept=0, slope=1, linetype="dashed", color="#7F8C8D", size=0.8) +
+                ggplot2::geom_abline(intercept=0, slope=1, linetype="dashed", color="#7F8C8D", linewidth=0.8) +
                 ggplot2::geom_errorbar(ggplot2::aes(ymin=ObsLow, ymax=ObsHigh), width=0.02, alpha=0.6) +
                 ggplot2::geom_point(size=2.5) +
                 ggplot2::geom_line(alpha=0.8) +
-                ggplot2::scale_color_brewer(palette=pal) +
                 ggplot2::coord_cartesian(xlim=c(0, 1), ylim=c(0, 1)) +
                 ggplot2::scale_x_continuous(labels=scales::percent_format(accuracy=1)) +
                 ggplot2::scale_y_continuous(labels=scales::percent_format(accuracy=1)) +
@@ -584,13 +610,13 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     x=.("Mean Predicted Probability"),
                     y=.("Observed Proportion of Events"),
                     color=.("Model")
-                ) +
-                ggplot2::theme_bw(base_size=12) +
-                ggplot2::theme(
-                    legend.position="bottom",
-                    plot.title=ggplot2::element_text(face="bold", color="#1B365D", hjust=0.5),
-                    panel.grid.minor=ggplot2::element_blank()
                 )
+            if (use_manual) {
+                n_models <- length(names(res$models))
+                cols <- private$.getDcaColors(n_models, theme)
+                p <- p + ggplot2::scale_color_manual(values = cols)
+            }
+            p <- private$.applyDcaTheme(p, ggtheme, has_manual_scales = use_manual)
 
             print(p)
             return(TRUE)

@@ -47,3 +47,29 @@ test_that("mROC works", {
     expect_true(is.nan(res_perf$rocTable$asDF$pval[1]))
     expect_true(length(row_vals$pval$footnotes) > 0)
 })
+
+test_that("mROC CI bounds are typed numeric columns and bracket AUC", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R", "jYS/R"), pattern = "^mroc\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    set.seed(123)
+    df_ci <- data.frame(
+        cls = factor(c(rep("Neg", 25), rep("Pos", 25))),
+        x1 = c(rnorm(25, 0, 1), rnorm(25, 2, 1))
+    )
+
+    res_pct <- mROC(data = df_ci, vars = "x1", class = "cls", groups = NULL, selgroup = NULL, showTable = TRUE, ciAUC = TRUE, perc = TRUE)
+    df_pct <- res_pct$rocTable$asDF
+    expect_true(all(c("ciLower", "ciUpper") %in% names(df_pct)))
+    expect_true(is.numeric(df_pct$ciLower) && is.numeric(df_pct$ciUpper))
+    expect_true(is.finite(df_pct$ciLower[1]) && is.finite(df_pct$ciUpper[1]))
+    expect_true(df_pct$ciLower[1] < df_pct$auc[1] && df_pct$auc[1] < df_pct$ciUpper[1])
+
+    res_prop <- mROC(data = df_ci, vars = "x1", class = "cls", groups = NULL, selgroup = NULL, showTable = TRUE, ciAUC = TRUE, perc = FALSE)
+    df_prop <- res_prop$rocTable$asDF
+    expect_true(is.numeric(df_prop$ciLower) && is.numeric(df_prop$ciUpper))
+    expect_true(df_prop$ciLower[1] > 0 && df_prop$ciUpper[1] <= 1)
+    expect_true(df_prop$ciLower[1] < df_prop$auc[1] && df_prop$auc[1] < df_prop$ciUpper[1])
+})
+

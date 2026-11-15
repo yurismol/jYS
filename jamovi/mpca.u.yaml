@@ -109,6 +109,11 @@ children:
           - type: CheckBox
             name: regTable
             enable: ({return ui['classVar'].value()!==null;})
+          - type: TextBox
+            name: regKFold
+            format: number
+            label: K-folds for CV
+            enable: ({return ui['classVar'].value()!==null;})
           - type: CheckBox
             name: rocPlot
             enable: ({return ui['classVar'].value()!==null;})
@@ -133,8 +138,3 @@ children:
                 type: ComboBox
                 label: Brewer's qualitative palette
                 enable: (rocPlot)
-          - type: TextBox
-            name: regKFold
-            format: number
-            label: K-folds for CV
-            enable: ({return ui['classVar'].value()!==null;})

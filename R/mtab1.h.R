@@ -13,6 +13,7 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             normAlpha = 0.05,
             varEqual = "welch",
             catTest = "auto",
+            ordTest = "nominal",
             statFormatCont = "mean_sd",
             statFormatCat = "n_pct",
             pctType = "col",
@@ -23,9 +24,6 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             showStat = FALSE,
             padjust = "none",
             showSmd = FALSE,
-            decMark = "auto",
-            digits = -1,
-            pDigits = -1,
             showNormAudit = FALSE,
             showPostHoc = FALSE,
             postHocMethod = "holm",
@@ -36,6 +34,7 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             plotScope = "all",
             plotRemoveOutliers = FALSE,
             plotSignif = FALSE,
+            plotCatLabels = TRUE,
             plotVars = list(), ...) {
 
             super$initialize(
@@ -98,6 +97,13 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "chisq",
                     "fisher"),
                 default="auto")
+            private$..ordTest <- jmvcore::OptionList$new(
+                "ordTest",
+                ordTest,
+                options=list(
+                    "nominal",
+                    "trend"),
+                default="nominal")
             private$..statFormatCont <- jmvcore::OptionList$new(
                 "statFormatCont",
                 statFormatCont,
@@ -161,29 +167,6 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 "showSmd",
                 showSmd,
                 default=FALSE)
-            private$..decMark <- jmvcore::OptionList$new(
-                "decMark",
-                decMark,
-                options=list(
-                    "auto",
-                    "dot",
-                    "comma"),
-                default="auto",
-                hidden=TRUE)
-            private$..digits <- jmvcore::OptionInteger$new(
-                "digits",
-                digits,
-                min=-1,
-                max=5,
-                default=-1,
-                hidden=TRUE)
-            private$..pDigits <- jmvcore::OptionInteger$new(
-                "pDigits",
-                pDigits,
-                min=-1,
-                max=5,
-                default=-1,
-                hidden=TRUE)
             private$..showNormAudit <- jmvcore::OptionBool$new(
                 "showNormAudit",
                 showNormAudit,
@@ -221,7 +204,13 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 plotTypeCat,
                 options=list(
                     "bar",
-                    "bar_pct"),
+                    "bar_grouped_pct",
+                    "bar_stacked",
+                    "bar_pct",
+                    "lollipop",
+                    "mosaic",
+                    "donut",
+                    "balloon"),
                 default="bar")
             private$..plotType <- jmvcore::OptionList$new(
                 "plotType",
@@ -234,7 +223,13 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "mean_ci",
                     "density",
                     "bar",
-                    "bar_pct"),
+                    "bar_grouped_pct",
+                    "bar_stacked",
+                    "bar_pct",
+                    "lollipop",
+                    "mosaic",
+                    "donut",
+                    "balloon"),
                 default="auto",
                 hidden=TRUE)
             private$..plotScope <- jmvcore::OptionList$new(
@@ -253,6 +248,10 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 "plotSignif",
                 plotSignif,
                 default=FALSE)
+            private$..plotCatLabels <- jmvcore::OptionBool$new(
+                "plotCatLabels",
+                plotCatLabels,
+                default=TRUE)
             private$..plotVars <- jmvcore::OptionVariables$new(
                 "plotVars",
                 plotVars,
@@ -274,6 +273,7 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..normAlpha)
             self$.addOption(private$..varEqual)
             self$.addOption(private$..catTest)
+            self$.addOption(private$..ordTest)
             self$.addOption(private$..statFormatCont)
             self$.addOption(private$..statFormatCat)
             self$.addOption(private$..pctType)
@@ -284,9 +284,6 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..showStat)
             self$.addOption(private$..padjust)
             self$.addOption(private$..showSmd)
-            self$.addOption(private$..decMark)
-            self$.addOption(private$..digits)
-            self$.addOption(private$..pDigits)
             self$.addOption(private$..showNormAudit)
             self$.addOption(private$..showPostHoc)
             self$.addOption(private$..postHocMethod)
@@ -297,6 +294,7 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..plotScope)
             self$.addOption(private$..plotRemoveOutliers)
             self$.addOption(private$..plotSignif)
+            self$.addOption(private$..plotCatLabels)
             self$.addOption(private$..plotVars)
         }),
     active = list(
@@ -307,6 +305,7 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         normAlpha = function() private$..normAlpha$value,
         varEqual = function() private$..varEqual$value,
         catTest = function() private$..catTest$value,
+        ordTest = function() private$..ordTest$value,
         statFormatCont = function() private$..statFormatCont$value,
         statFormatCat = function() private$..statFormatCat$value,
         pctType = function() private$..pctType$value,
@@ -317,9 +316,6 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         showStat = function() private$..showStat$value,
         padjust = function() private$..padjust$value,
         showSmd = function() private$..showSmd$value,
-        decMark = function() private$..decMark$value,
-        digits = function() private$..digits$value,
-        pDigits = function() private$..pDigits$value,
         showNormAudit = function() private$..showNormAudit$value,
         showPostHoc = function() private$..showPostHoc$value,
         postHocMethod = function() private$..postHocMethod$value,
@@ -330,6 +326,7 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         plotScope = function() private$..plotScope$value,
         plotRemoveOutliers = function() private$..plotRemoveOutliers$value,
         plotSignif = function() private$..plotSignif$value,
+        plotCatLabels = function() private$..plotCatLabels$value,
         plotVars = function() private$..plotVars$value),
     private = list(
         ..vars = NA,
@@ -339,6 +336,7 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..normAlpha = NA,
         ..varEqual = NA,
         ..catTest = NA,
+        ..ordTest = NA,
         ..statFormatCont = NA,
         ..statFormatCat = NA,
         ..pctType = NA,
@@ -349,9 +347,6 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..showStat = NA,
         ..padjust = NA,
         ..showSmd = NA,
-        ..decMark = NA,
-        ..digits = NA,
-        ..pDigits = NA,
         ..showNormAudit = NA,
         ..showPostHoc = NA,
         ..postHocMethod = NA,
@@ -362,6 +357,7 @@ mTAB1Options <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..plotScope = NA,
         ..plotRemoveOutliers = NA,
         ..plotSignif = NA,
+        ..plotCatLabels = NA,
         ..plotVars = NA)
 )
 
@@ -372,7 +368,6 @@ mTAB1Results <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         instructions = function() private$.items[["instructions"]],
         tab1 = function() private$.items[["tab1"]],
         normAudit = function() private$.items[["normAudit"]],
-        postHocNotice = function() private$.items[["postHocNotice"]],
         postHoc = function() private$.items[["postHoc"]],
         plots = function() private$.items[["plots"]]),
     private = list(),
@@ -388,7 +383,7 @@ mTAB1Results <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 options=options,
                 name="instructions",
                 title="Instructions",
-                visible=TRUE))
+                visible=FALSE))
             self$add(jmvcore::Table$new(
                 options=options,
                 name="tab1",
@@ -410,10 +405,8 @@ mTAB1Results <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "showTestName",
                     "showStat",
                     "padjust",
-                    "showSmd",
-                    "decMark",
-                    "digits",
-                    "pDigits"),
+                    "ordTest",
+                    "showSmd"),
                 columns=list(
                     list(
                         `name`="var", 
@@ -438,8 +431,7 @@ mTAB1Results <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "vars",
                     "group",
                     "normAlpha",
-                    "varEqual",
-                    "digits"),
+                    "varEqual"),
                 columns=list(
                     list(
                         `name`="var", 
@@ -481,7 +473,7 @@ mTAB1Results <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         `type`="number"),
                     list(
                         `name`="sw_w", 
-                        `title`="Shapiro\u2013Wilk W", 
+                        `title`="Shapiro-Wilk W", 
                         `type`="number"),
                     list(
                         `name`="sw_p", 
@@ -492,14 +484,6 @@ mTAB1Results <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         `name`="decision", 
                         `title`="Distribution Assessment", 
                         `type`="text"))))
-            self$add(jmvcore::Html$new(
-                options=options,
-                name="postHocNotice",
-                title="Pairwise Post-Hoc Comparisons",
-                visible=FALSE,
-                clearWith=list(
-                    "group",
-                    "showPostHoc")))
             self$add(jmvcore::Table$new(
                 options=options,
                 name="postHoc",
@@ -511,10 +495,7 @@ mTAB1Results <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "method",
                     "normAlpha",
                     "postHocMethod",
-                    "flag",
-                    "decMark",
-                    "digits",
-                    "pDigits"),
+                    "flag"),
                 columns=list(
                     list(
                         `name`="var", 
@@ -560,13 +541,19 @@ mTAB1Results <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         "method",
                         "postHocMethod",
                         "showPostHoc",
+                        "pctType",
                         "plotType",
                         "plotTypeCont",
                         "plotTypeCat",
+                        "plotCatLabels",
                         "plotScope",
                         "plotRemoveOutliers",
                         "plotSignif",
-                        "plotVars"))))}))
+                        "plotVars",
+                        "catTest",
+                        "ordTest",
+                        "normAlpha",
+                        "varEqual"))))}))
 
 mTAB1Base <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
     "mTAB1Base",
@@ -602,6 +589,7 @@ mTAB1Base <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param normAlpha .
 #' @param varEqual .
 #' @param catTest .
+#' @param ordTest .
 #' @param statFormatCont .
 #' @param statFormatCat .
 #' @param pctType .
@@ -612,9 +600,6 @@ mTAB1Base <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param showStat .
 #' @param padjust .
 #' @param showSmd .
-#' @param decMark .
-#' @param digits .
-#' @param pDigits .
 #' @param showNormAudit .
 #' @param showPostHoc .
 #' @param postHocMethod .
@@ -625,13 +610,13 @@ mTAB1Base <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param plotScope .
 #' @param plotRemoveOutliers .
 #' @param plotSignif .
+#' @param plotCatLabels .
 #' @param plotVars .
 #' @return A results object containing:
 #' \tabular{llllll}{
 #'   \code{results$instructions} \tab \tab \tab \tab \tab a html \cr
 #'   \code{results$tab1} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$normAudit} \tab \tab \tab \tab \tab a table \cr
-#'   \code{results$postHocNotice} \tab \tab \tab \tab \tab a html \cr
 #'   \code{results$postHoc} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$plots} \tab \tab \tab \tab \tab an array of images \cr
 #' }
@@ -652,6 +637,7 @@ mTAB1 <- function(
     normAlpha = 0.05,
     varEqual = "welch",
     catTest = "auto",
+    ordTest = "nominal",
     statFormatCont = "mean_sd",
     statFormatCat = "n_pct",
     pctType = "col",
@@ -662,9 +648,6 @@ mTAB1 <- function(
     showStat = FALSE,
     padjust = "none",
     showSmd = FALSE,
-    decMark = "auto",
-    digits = -1,
-    pDigits = -1,
     showNormAudit = FALSE,
     showPostHoc = FALSE,
     postHocMethod = "holm",
@@ -675,6 +658,7 @@ mTAB1 <- function(
     plotScope = "all",
     plotRemoveOutliers = FALSE,
     plotSignif = FALSE,
+    plotCatLabels = TRUE,
     plotVars = list()) {
 
     if ( ! requireNamespace("jmvcore", quietly=TRUE))
@@ -700,6 +684,7 @@ mTAB1 <- function(
         normAlpha = normAlpha,
         varEqual = varEqual,
         catTest = catTest,
+        ordTest = ordTest,
         statFormatCont = statFormatCont,
         statFormatCat = statFormatCat,
         pctType = pctType,
@@ -710,9 +695,6 @@ mTAB1 <- function(
         showStat = showStat,
         padjust = padjust,
         showSmd = showSmd,
-        decMark = decMark,
-        digits = digits,
-        pDigits = pDigits,
         showNormAudit = showNormAudit,
         showPostHoc = showPostHoc,
         postHocMethod = postHocMethod,
@@ -723,6 +705,7 @@ mTAB1 <- function(
         plotScope = plotScope,
         plotRemoveOutliers = plotRemoveOutliers,
         plotSignif = plotSignif,
+        plotCatLabels = plotCatLabels,
         plotVars = plotVars)
 
     analysis <- mTAB1Class$new(

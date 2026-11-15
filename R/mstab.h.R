@@ -732,8 +732,6 @@ mSTABResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "chow2014",
                     "capen2018",
                     "quinlan2013",
-                    "waterman2005",
-                    "waterman2007",
                     "connors1986",
                     "zahn2006"))
             self$add(jmvcore::Html$new(
@@ -835,19 +833,19 @@ mSTABResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 columns=list(
                     list(
                         `name`="param", 
-                        `title`="Study & Regulatory Evaluation Parameter", 
+                        `title`="Parameter", 
                         `type`="text"),
                     list(
                         `name`="source", 
-                        `title`="Parameter Category / Source", 
+                        `title`="Source", 
                         `type`="text"),
                     list(
                         `name`="value", 
-                        `title`="Reported Value / Assessment", 
+                        `title`="Result", 
                         `type`="text"),
                     list(
                         `name`="guideline", 
-                        `title`="ICH Q1E Reference & Regulatory Criteria", 
+                        `title`="ICH Q1E Basis", 
                         `type`="text"))))
             self$add(jmvcore::Table$new(
                 options=options,
@@ -1106,8 +1104,12 @@ mSTABResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         `type`="number"),
                     list(
                         `name`="df", 
-                        `title`="df / Parameter", 
-                        `type`="text"),
+                        `title`="df1 / N", 
+                        `type`="integer"),
+                    list(
+                        `name`="df2", 
+                        `title`="df2", 
+                        `type`="integer"),
                     list(
                         `name`="p", 
                         `title`="p", 
@@ -1597,6 +1599,9 @@ mSTABResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 name="arrhTable",
                 title="Arrhenius Accelerated Stability Recalculation Table",
                 visible="(showArrh)",
+                refs=list(
+                    "waterman2005",
+                    "waterman2007"),
                 clearWith=list(
                     "dep",
                     "time",
@@ -1612,7 +1617,21 @@ mSTABResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "usl",
                     "specType",
                     "trans",
-                    "studyDuration"),
+                    "studyDuration",
+                    "arrhDataCondition",
+                    "storageCond",
+                    "accelResult",
+                    "intermedResult",
+                    "supportingData",
+                    "littleChange",
+                    "alphaPool",
+                    "confLevel",
+                    "modelChoice",
+                    "factors",
+                    "dep2",
+                    "dep3",
+                    "dep4",
+                    "dep5"),
                 columns=list(
                     list(
                         `name`="zone", 
@@ -1662,7 +1681,21 @@ mSTABResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "usl",
                     "specType",
                     "trans",
-                    "studyDuration"),
+                    "studyDuration",
+                    "arrhDataCondition",
+                    "storageCond",
+                    "accelResult",
+                    "intermedResult",
+                    "supportingData",
+                    "littleChange",
+                    "alphaPool",
+                    "confLevel",
+                    "modelChoice",
+                    "factors",
+                    "dep2",
+                    "dep3",
+                    "dep4",
+                    "dep5"),
                 columns=list(
                     list(
                         `name`="ea", 
@@ -1694,7 +1727,21 @@ mSTABResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "lsl",
                     "usl",
                     "specType",
-                    "trans"),
+                    "trans",
+                    "arrhDataCondition",
+                    "storageCond",
+                    "accelResult",
+                    "intermedResult",
+                    "supportingData",
+                    "littleChange",
+                    "alphaPool",
+                    "confLevel",
+                    "modelChoice",
+                    "factors",
+                    "dep2",
+                    "dep3",
+                    "dep4",
+                    "dep5"),
                 columns=list(
                     list(
                         `name`="param", 
@@ -1750,7 +1797,21 @@ mSTABResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "lsl",
                     "usl",
                     "specType",
-                    "trans")))
+                    "trans",
+                    "arrhDataCondition",
+                    "storageCond",
+                    "accelResult",
+                    "intermedResult",
+                    "supportingData",
+                    "littleChange",
+                    "alphaPool",
+                    "confLevel",
+                    "modelChoice",
+                    "factors",
+                    "dep2",
+                    "dep3",
+                    "dep4",
+                    "dep5")))
             self$add(jmvcore::Image$new(
                 options=options,
                 name="arrhTrajPlot",
@@ -1774,7 +1835,21 @@ mSTABResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "lsl",
                     "usl",
                     "specType",
-                    "trans")))}))
+                    "trans",
+                    "arrhDataCondition",
+                    "storageCond",
+                    "accelResult",
+                    "intermedResult",
+                    "supportingData",
+                    "littleChange",
+                    "alphaPool",
+                    "confLevel",
+                    "modelChoice",
+                    "factors",
+                    "dep2",
+                    "dep3",
+                    "dep4",
+                    "dep5")))}))
 
 mSTABBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
     "mSTABBase",

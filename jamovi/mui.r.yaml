@@ -10,7 +10,7 @@ items:
     #  type:  Preformatted
 
     - name: stat
-      title: Intervals Estimation
+      title: Interval Estimation
       type: Group
       #refs: [mf, rg, mr]
       items:

@@ -31,7 +31,7 @@ mLROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             multiclass_roc_type = "combined",
             roc_x = "1spec",
             roc_unit = "percent",
-            palBrewer = "Dark2",
+            palBrewer = "none",
             showForest = FALSE,
             forestLog = FALSE,
             forestClip = FALSE,
@@ -207,7 +207,7 @@ mLROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "Set1",
                     "Set2",
                     "Set3"),
-                default="Dark2")
+                default="none")
             private$..showForest <- jmvcore::OptionBool$new(
                 "showForest",
                 showForest,
@@ -361,14 +361,12 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 refs=list(
                     "jys",
                     "roc",
-                    "glmnet",
-                    "firth1993",
-                    "logistf"))
+                    "glmnet"))
             self$add(jmvcore::Table$new(
                 options=options,
                 name="infoTable",
                 title="Model Fit & Predictive Performance",
-                rows=7,
+                rows=1,
                 clearWith=list(
                     "dep",
                     "covs",
@@ -385,13 +383,35 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "selgroup"),
                 columns=list(
                     list(
-                        `name`="metric", 
-                        `title`="Metric", 
+                        `name`="selection", 
+                        `title`="Selection", 
                         `type`="text"),
                     list(
-                        `name`="value", 
-                        `title`="Value", 
-                        `type`="text"))))
+                        `name`="validation", 
+                        `title`="Validation", 
+                        `type`="text"),
+                    list(
+                        `name`="trainAcc", 
+                        `title`="Train Acc (%)", 
+                        `type`="number"),
+                    list(
+                        `name`="valAcc", 
+                        `title`="Hold-out Acc (%)", 
+                        `type`="number", 
+                        `visible`="(partition == 'holdout')"),
+                    list(
+                        `name`="cvAcc", 
+                        `title`="CV Acc (%)", 
+                        `type`="number", 
+                        `visible`="(partition != 'holdout')"),
+                    list(
+                        `name`="trainAuc", 
+                        `title`="Train AUC", 
+                        `type`="number"),
+                    list(
+                        `name`="valAuc", 
+                        `title`="Val / CV AUC", 
+                        `type`="number"))))
             self$add(jmvcore::Table$new(
                 options=options,
                 name="coeffTable",
@@ -540,27 +560,7 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     options=options,
                     width=500,
                     height=500,
-                    renderFun=".rocPlot",
-                    clearWith=list(
-                        "dep",
-                        "covs",
-                        "factors",
-                        "method",
-                        "firth",
-                        "elastic_alpha",
-                        "lasso_penalty",
-                        "partition",
-                        "val_split",
-                        "cv_folds",
-                        "cv_repeats",
-                        "roc_x",
-                        "roc_unit",
-                        "palBrewer",
-                        "group",
-                        "selgroup",
-                        "show_roc_cut",
-                        "show_roc_table",
-                        "multiclass_roc_type")),
+                    renderFun=".rocPlot"),
                 clearWith=list(
                     "dep",
                     "covs",
@@ -815,7 +815,7 @@ mLR <- function(
     multiclass_roc_type = "combined",
     roc_x = "1spec",
     roc_unit = "percent",
-    palBrewer = "Dark2",
+    palBrewer = "none",
     showForest = FALSE,
     forestLog = FALSE,
     forestClip = FALSE,

@@ -67,6 +67,8 @@ children:
       - type: TargetLayoutBox
         label: Temperature (°C) (Arrhenius, Optional)
         children:
+          - type: CheckBox
+            name: showArrh
           - type: VariablesListBox
             name: tempVar
             maxItemCount: 1
@@ -170,47 +172,44 @@ children:
     collapsed: true
     stretchFactor: 1
     children:
+      - type: ComboBox
+        name: arrhDataCondition
+        enable: (showArrh)
+      - type: TextBox
+        name: arrhEa
+        format: number
+        enable: (showArrh)
+      - type: TextBox
+        name: arrhTempAcc
+        format: number
+        enable: (showArrh)
+      - type: TextBox
+        name: arrhRhAcc
+        format: number
+        enable: (showArrh)
+      - type: TextBox
+        name: arrhTempLong
+        format: number
+        enable: (showArrh)
+      - type: TextBox
+        name: arrhRhLong
+        format: number
+        enable: (showArrh)
+      - type: TextBox
+        name: arrhB
+        format: number
+        enable: (showArrh)
       - type: CheckBox
-        name: showArrh
-        children:
-          - type: ComboBox
-            name: arrhDataCondition
-            enable: (showArrh)
-          - type: TextBox
-            name: arrhEa
-            format: number
-            enable: (showArrh)
-          - type: TextBox
-            name: arrhTempAcc
-            format: number
-            enable: (showArrh)
-          - type: TextBox
-            name: arrhRhAcc
-            format: number
-            enable: (showArrh)
-          - type: TextBox
-            name: arrhTempLong
-            format: number
-            enable: (showArrh)
-          - type: TextBox
-            name: arrhRhLong
-            format: number
-            enable: (showArrh)
-          - type: TextBox
-            name: arrhB
-            format: number
-            enable: (showArrh)
-          - type: CheckBox
-            name: showArrhSens
-            enable: (showArrh)
-          - type: CheckBox
-            name: showArrhPlot
-            enable: (showArrh)
-          - type: CheckBox
-            name: showArrhTrajPlot
-            enable: (showArrh)
+        name: showArrhSens
+        enable: (showArrh)
+      - type: CheckBox
+        name: showArrhPlot
+        enable: (showArrh)
+      - type: CheckBox
+        name: showArrhTrajPlot
+        enable: (showArrh)
   - type: CollapseBox
-    label: Statistical & Regulatory Settings (ICH Q1E)
+    label: Statistical Model & Study Parameters
     collapsed: true
     stretchFactor: 1
     children:
@@ -226,17 +225,6 @@ children:
       - type: TextBox
         name: confLevel
         format: number
-      - type: ComboBox
-        name: storageCond
-      - type: ComboBox
-        name: accelResult
-      - type: ComboBox
-        name: intermedResult
-        enable: (storageCond:room && accelResult:change_observed)
-      - type: CheckBox
-        name: supportingData
-      - type: CheckBox
-        name: littleChange
       - type: TextBox
         name: studyDuration
         format: number
@@ -248,6 +236,22 @@ children:
     children:
       - type: ComboBox
         name: accelCondition
+  - type: CollapseBox
+    label: ICH Q1E Decision Tree (Appendix A)
+    collapsed: true
+    stretchFactor: 1
+    children:
+      - type: ComboBox
+        name: storageCond
+      - type: ComboBox
+        name: accelResult
+      - type: ComboBox
+        name: intermedResult
+        enable: (storageCond:room && accelResult:change_observed)
+      - type: CheckBox
+        name: supportingData
+      - type: CheckBox
+        name: littleChange
   - type: CollapseBox
     label: Single Attribute Detailed Tables & Plots
     collapsed: true

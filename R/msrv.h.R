@@ -45,7 +45,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             rocCI = TRUE,
             rocWidth = 95,
             rocPlot = FALSE,
-            palBrewer = "Dark2", ...) {
+            palBrewer = "none", ...) {
 
             super$initialize(
                 package="jYS",
@@ -281,7 +281,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "Set1",
                     "Set2",
                     "Set3"),
-                default="Dark2")
+                default="none")
 
             self$.addOption(private$..elapsed)
             self$.addOption(private$..tstart)
@@ -437,7 +437,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         super$initialize(
                             options=options,
                             name="kmSection",
-                            title="Kaplan–Meier Survival Analysis",
+                            title="Kaplan-Meier Survival Analysis",
                             refs=list(
                     "jys",
                     "survival",
@@ -445,7 +445,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         self$add(jmvcore::Table$new(
                             options=options,
                             name="kmSummaryTable",
-                            title="Kaplan\u2013Meier Survival Summary",
+                            title="Kaplan-Meier Survival Summary",
                             visible="(showKm)",
                             clearWith=list(
                                 "elapsed",
@@ -482,7 +482,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         self$add(jmvcore::Table$new(
                             options=options,
                             name="kmRiskTable",
-                            title="Kaplan\u2013Meier Risk Table",
+                            title="Kaplan-Meier Risk Table",
                             visible="(showKm && kmTable)",
                             clearWith=list(
                                 "elapsed",
@@ -512,7 +512,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         self$add(jmvcore::Image$new(
                             options=options,
                             name="kmPlot",
-                            title="Kaplan\u2013Meier Curve",
+                            title="Kaplan-Meier Curve",
                             width=600,
                             height=450,
                             renderFun=".kmPlot",
@@ -577,9 +577,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "survival",
                     "cox1972",
                     "harrell2015",
-                    "therneau2000",
-                    "firth1993",
-                    "coxphf"))
+                    "therneau2000"))
                         self$add(jmvcore::Table$new(
                             options=options,
                             name="coxFitTable",
@@ -931,7 +929,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         self$add(jmvcore::Image$new(
                             options=options,
                             name="cifPlot",
-                            title="Cumulative Incidence Curves (Aalen\u2013Johansen)",
+                            title="Cumulative Incidence Curves (Aalen-Johansen)",
                             width=600,
                             height=450,
                             renderFun=".cifPlot",
@@ -984,7 +982,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         self$add(jmvcore::Table$new(
                             options=options,
                             name="fineGrayTable",
-                            title="Fine\u2013Gray Subdistribution Hazard Regression",
+                            title="Fine-Gray Subdistribution Hazard Regression",
                             visible="(showCompRisks && showFineGray && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))",
                             refs=list(
                                 "survival",
@@ -1252,7 +1250,7 @@ mSRV <- function(
     rocCI = TRUE,
     rocWidth = 95,
     rocPlot = FALSE,
-    palBrewer = "Dark2") {
+    palBrewer = "none") {
 
     if ( ! requireNamespace("jmvcore", quietly=TRUE))
         stop("mSRV requires jmvcore to be installed (restart may be required)")

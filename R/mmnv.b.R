@@ -46,7 +46,7 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             uniTable <- self$results$univariateTable
             uniTable$setNote(
                 "uni_note",
-                .("Univariate ANOVA assumes sphericity. If Mauchly's test is significant (p < .05), report Greenhouse–Geisser (ε < .75) or Huynh–Feldt (ε ≥ .75) corrected p-values.")
+                .("Univariate ANOVA assumes sphericity. If Mauchly's test is significant (p < .05), report Greenhouse-Geisser (ε < .75) or Huynh-Feldt (ε ≥ .75) corrected p-values.")
             )
 
             # 3. sphericityTable note
@@ -352,7 +352,7 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             test_configs <- list(
                 list(id = "Pillai", name = .("Pillai's Trace"), opt = self$options$testPillai, fn = private$.calcPillai),
                 list(id = "Wilks", name = .("Wilks' Lambda"), opt = self$options$testWilks, fn = private$.calcWilks),
-                list(id = "Hotelling-Lawley", name = .("Hotelling–Lawley Trace"), opt = self$options$testHotelling, fn = private$.calcHL),
+                list(id = "Hotelling-Lawley", name = .("Hotelling-Lawley Trace"), opt = self$options$testHotelling, fn = private$.calcHL),
                 list(id = "Roy", name = .("Roy's Largest Root"), opt = self$options$testRoy, fn = private$.calcRoy)
             )
 
@@ -486,7 +486,7 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     if (!is.na(gg_eps)) {
                         table$addRow(rowKey = paste(clean_term, "gg", sep = "_"), values = list(
                             term = clean_term_display,
-                            correction = .("Greenhouse–Geisser"),
+                            correction = .("Greenhouse-Geisser"),
                             ss = ss_val,
                             df1 = df_val * gg_eps,
                             df2 = den_df * gg_eps,
@@ -502,7 +502,7 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                         hf_eps_capped <- min(1.0, hf_eps)
                         table$addRow(rowKey = paste(clean_term, "hf", sep = "_"), values = list(
                             term = clean_term_display,
-                            correction = .("Huynh–Feldt"),
+                            correction = .("Huynh-Feldt"),
                             ss = ss_val,
                             df1 = df_val * hf_eps_capped,
                             df2 = den_df * hf_eps_capped,
@@ -1188,7 +1188,7 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (!is.null(ggtheme)) {
                 p <- p + ggtheme
             } else {
-                p <- p + ggplot2::theme_minimal(base_size = 12)
+                p <- p + ggplot2::theme_bw(base_size = 12)
             }
             p <- p + ggplot2::theme(
                 panel.grid.minor = ggplot2::element_blank(),
@@ -1254,7 +1254,7 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (!is.null(ggtheme)) {
                 p <- p + ggtheme
             } else {
-                p <- p + ggplot2::theme_minimal(base_size = 12)
+                p <- p + ggplot2::theme_bw(base_size = 12)
             }
             p <- p + ggplot2::theme(
                 plot.title = ggplot2::element_text(hjust = 0.5),
@@ -1273,6 +1273,16 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             d2 <- state$d2
             crit <- state$crit
 
+            pal_theme <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
+            pal_cols <- jmvcore::colorPalette(2L, pal = pal_theme, type = "fill")
+            ggtheme_obj <- if (is.null(ggtheme)) {
+                ggplot2::theme_bw(base_size = 12)
+            } else if (is.list(ggtheme) && !inherits(ggtheme, "theme")) {
+                ggtheme[[1]]
+            } else {
+                ggtheme
+            }
+
             df_out <- data.frame(
                 Index = seq_along(d2),
                 D2 = d2,
@@ -1281,25 +1291,20 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             p <- ggplot2::ggplot(df_out, ggplot2::aes(x = Index, y = D2, color = Outlier)) +
                 ggplot2::geom_point(size = 2.5) +
-                ggplot2::geom_hline(yintercept = crit, linetype = "dashed", color = "#D9534F", linewidth = 1) +
-                ggplot2::scale_color_manual(values = c("FALSE" = "#2C5E8A", "TRUE" = "#D9534F")) +
+                ggplot2::geom_hline(yintercept = crit, linetype = "dashed", color = pal_cols[2], linewidth = 1) +
+                ggplot2::scale_color_manual(values = c("FALSE" = pal_cols[1], "TRUE" = pal_cols[2])) +
                 ggplot2::labs(
                     title = .("Mahalanobis Distance D² (Residual Outliers)"),
                     x = .("Observation Index"),
                     y = .("Mahalanobis Distance D²"),
                     subtitle = jmvcore::format(.("Critical threshold (p < .001): {crit}"), crit = round(crit, 2))
+                ) +
+                ggtheme_obj +
+                ggplot2::theme(
+                    plot.title = ggplot2::element_text(hjust = 0.5),
+                    plot.subtitle = ggplot2::element_text(hjust = 0.5),
+                    legend.position = "none"
                 )
-
-            if (!is.null(ggtheme)) {
-                p <- p + ggtheme
-            } else {
-                p <- p + ggplot2::theme_minimal(base_size = 12)
-            }
-            p <- p + ggplot2::theme(
-                plot.title = ggplot2::element_text(hjust = 0.5),
-                plot.subtitle = ggplot2::element_text(hjust = 0.5),
-                legend.position = "none"
-            )
 
             print(p)
             TRUE
