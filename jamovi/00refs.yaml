@@ -617,6 +617,7 @@ refs:
         title: "Some k-sample rank-order tests"
         publisher: "In: Olkin, I. (Ed.), Contributions to Probability and Statistics. Stanford University Press"
         pages: 198–202
+        url: https://www.worldcat.org/title/contributions-to-probability-and-statistics-essays-in-honor-of-harold-hotelling/oclc/1054714
 
     steel1960:
         type: 'article'
@@ -627,6 +628,7 @@ refs:
         volume: 2
         issue: 2
         pages: 197–207
+        url: https://doi.org/10.1080/00401706.1960.10489894
 
     critchlow1991:
         type: 'article'

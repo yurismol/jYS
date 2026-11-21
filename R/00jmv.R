@@ -557,7 +557,8 @@
         `year`=1960, 
         `title`="Some k-sample rank-order tests", 
         `publisher`="In: Olkin, I. (Ed.), Contributions to Probability and Statistics. Stanford University Press", 
-        `pages`="198\u2013202"), 
+        `pages`="198\u2013202", 
+        `url`="https://www.worldcat.org/title/contributions-to-probability-and-statistics-essays-in-honor-of-harold-hotelling/oclc/1054714"), 
     `steel1960`=list(
         `type`="article", 
         `author`="Steel, R. G. D.", 
@@ -566,7 +567,8 @@
         `publisher`="Technometrics", 
         `volume`=2, 
         `issue`=2, 
-        `pages`="197\u2013207"), 
+        `pages`="197\u2013207", 
+        `url`="https://doi.org/10.1080/00401706.1960.10489894"), 
     `critchlow1991`=list(
         `type`="article", 
         `author`="Critchlow, D. E., & Fligner, M. A.", 

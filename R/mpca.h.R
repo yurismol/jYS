@@ -267,6 +267,7 @@ mPCAResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         cos2Table = function() private$.items[["cos2Table"]],
         cos2Heatmap = function() private$.items[["cos2Heatmap"]],
         kmeansTable = function() private$.items[["kmeansTable"]],
+        kmeansAriTable = function() private$.items[["kmeansAriTable"]],
         regTable = function() private$.items[["regTable"]],
         rocTable = function() private$.items[["rocTable"]],
         rocPlot = function() private$.items[["rocPlot"]]),
@@ -414,16 +415,36 @@ mPCAResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "group",
                     "selgroup",
                     "classVar",
-                    "kMeansK"),
+                    "npc",
+                    "kMeansK",
+                    "seed"),
+                columns=list(
+                    list(
+                        `name`="cluster", 
+                        `title`="Cluster", 
+                        `type`="text"))))
+            self$add(jmvcore::Table$new(
+                options=options,
+                name="kmeansAriTable",
+                title="K-Means Clustering Agreement (Adjusted Rand Index)",
+                visible="(kmeansTable)",
+                clearWith=list(
+                    "vars",
+                    "group",
+                    "selgroup",
+                    "classVar",
+                    "npc",
+                    "kMeansK",
+                    "seed"),
                 columns=list(
                     list(
                         `name`="metric", 
-                        `title`="Metric / Cluster", 
+                        `title`="Metric", 
                         `type`="text"),
                     list(
                         `name`="value", 
-                        `title`="Value / Match count", 
-                        `type`="text"))))
+                        `title`="Value", 
+                        `type`="number"))))
             self$add(jmvcore::Table$new(
                 options=options,
                 name="regTable",
@@ -585,6 +606,7 @@ mPCABase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #'   \code{results$cos2Table} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$cos2Heatmap} \tab \tab \tab \tab \tab an image \cr
 #'   \code{results$kmeansTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$kmeansAriTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$regTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$rocTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$rocPlot} \tab \tab \tab \tab \tab an image \cr

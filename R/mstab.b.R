@@ -40,23 +40,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         },
 
         .renderNotices = function() {
-            legacy_names <- c(
-                "duplicate_records_warn", "time_units_info", "study_duration_mismatch_warn",
-                "intermed_missing_warn", "refrig_3m_warn", "frozen_accel_warn",
-                "dt_verification_warn", "little_change_discrepancy_info", "proposed_shelf_exceeds_warn",
-                "normality_violation_warn", "heteroscedasticity_warn", "autocorrelation_warn",
-                "temp_subset_info", "arrh_condition_info", "undetermined_product_shelf_notice",
-                "slopes_not_evaluated_notice", "undeterminedBatchesNotice",
-                "arrh_k_invalid_notice", "arrh_shelf_invalid_notice"
-            )
-
-            # Hide notices that were not triggered in this run
             active_names <- names(private$.noticeList)
-            for (nm in names(self$results)) {
-                if ((nm %in% legacy_names || grepl("^(init_oos_warn_|attr_warn_)", nm)) && !(nm %in% active_names)) {
-                    tryCatch(self$results$get(nm)$setVisible(FALSE), error = function(e) {})
-                }
-            }
 
             # Ensure all triggered notices are visible and updated
             for (nm in active_names) {
@@ -98,6 +82,19 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             # Table footnotes
             private$.initNotes()
+
+            # Pre-populate fixed regulatory table rows in .init()
+            regTable <- self$results$regTable
+            regTable$deleteRows()
+            if (isTRUE(self$options$showRegTable)) {
+                stubs <- private$.getRegTableStubs(self$options$proposedShelfLife)
+                for (idx in seq_along(stubs)) {
+                    regTable$addRow(
+                        rowKey = paste0("reg_row_", idx),
+                        values = list(param = stubs[[idx]]$param, source = stubs[[idx]]$source, value = "", guideline = "")
+                    )
+                }
+            }
 
             # Dynamic column titles and visibility for multiBatchTable
             deps <- list(
@@ -571,6 +568,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             if (isTRUE(self$options$showRegTable)) {
                 private$.populateRegTable(selRes$shelfResults, selRes$attrDef$name, selRes$shelfResults$t_dur)
+            } else {
+                self$results$regTable$deleteRows()
             }
             private$.populateShelfTable(selRes$shelfResults, selRes$adoptedModelName, selRes$dat, selRes$selectedModelCode, selRes$trans)
 
@@ -606,7 +605,18 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             accelResult    <- if (!is.null(self$options$accelResult)) self$options$accelResult else "not_tested"
             intermedResult <- if (!is.null(self$options$intermedResult)) self$options$intermedResult else "not_applicable"
 
-            if (storageCond == "room" && accelResult == "change_observed" && intermedResult %in% c("not_applicable", "not_tested")) {
+            if (storageCond == "room" && accelResult == "change_refrig_early") {
+                private$.addNotice(
+                    name = "room_refrig_3m_info",
+                    type = jmvcore::NoticeType$INFO,
+                    content = paste0(
+                        "<b>", .("Regulatory guidance notice"), ":</b> ",
+                        .("Significant change within first 3 months (refrigerated option) was selected under Room Temperature storage; evaluated per accelerated significant change rules (ICH Q1E Section 2.4.2.1).")
+                    )
+                )
+            }
+
+            if (storageCond == "room" && accelResult %in% c("change_observed", "change_refrig_early") && intermedResult %in% c("not_applicable", "not_tested")) {
                 private$.addNotice(
                     name = "intermed_missing_warn",
                     type = jmvcore::NoticeType$WARNING,
@@ -656,14 +666,22 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                             p = private$.formatPText(selRes$p_slopes)
                         )
                     }
+                    lc_sec <- if (storageCond == "refrigerated") {
+                        "ICH Q1E Section 2.5.1.1"
+                    } else if (storageCond == "frozen") {
+                        "ICH Q1E Section 2.5.2"
+                    } else {
+                        "ICH Q1E Section 2.4.1.1"
+                    }
                     private$.addNotice(
                         name = "little_change_discrepancy_info",
                         type = jmvcore::NoticeType$INFO,
                         content = paste0(
                             "<b>", .("Decision tree verification"), ":</b> ",
                             jmvcore::format(
-                                .("'Little or no change' was selected in the questionnaire, but {detail}. Please verify whether the 'little or no change' criterion of ICH Q1E Section 2.4.1.1 is met."),
-                                detail = discrepancy_detail
+                                .("'Little or no change' was selected in the questionnaire, but {detail}. Please verify whether the 'little or no change' criterion of {section} is met."),
+                                detail = discrepancy_detail,
+                                section = lc_sec
                             )
                         )
                     )
@@ -1091,6 +1109,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 # Step 1: Cohort Slopes
                 s1_f <- if (is.nan(mp$step1$f) || is.infinite(mp$step1$f)) NA_real_ else mp$step1$f
                 s1_p <- if (is.nan(mp$step1$p)) NA_real_ else mp$step1$p
+                s1_untested <- is.na(s1_p)
+                s1_diff <- !s1_untested && s1_p <= alphaPool
                 table$addRow(rowKey = "step1", values = list(
                     step = mp$step1$name,
                     df = mp$step1$df,
@@ -1098,9 +1118,9 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     ms = mp$step1$ms,
                     f = s1_f,
                     p = s1_p,
-                    decision = if (is.na(s1_p)) {
+                    decision = if (s1_untested) {
                         .("Cannot evaluate slopes")
-                    } else if (s1_p <= alphaPool) {
+                    } else if (s1_diff) {
                         jmvcore::format(.("Cohort slopes differ (p <= {alpha}) -> Adopt Model 1"), alpha = alphaPool)
                     } else {
                         jmvcore::format(.("Equal cohort slopes (p > {alpha}) -> Proceed to Step 2"), alpha = alphaPool)
@@ -1110,18 +1130,23 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 # Step 2: Factor Slopes
                 s2_f <- if (is.nan(mp$step2$f) || is.infinite(mp$step2$f)) NA_real_ else mp$step2$f
                 s2_p <- if (is.nan(mp$step2$p)) NA_real_ else mp$step2$p
+                step2_tested <- !s1_untested && !s1_diff
+                s2_untested <- !step2_tested || is.na(s2_p)
+                s2_diff <- step2_tested && !is.na(s2_p) && s2_p <= alphaFactor
                 table$addRow(rowKey = "step2", values = list(
                     step = mp$step2$name,
-                    df = mp$step2$df,
-                    ss = mp$step2$ss,
-                    ms = mp$step2$ms,
-                    f = s2_f,
-                    p = s2_p,
-                    decision = if (is.na(s2_p)) {
-                        .("Not tested")
-                    } else if (!is.na(s1_p) && s1_p <= alphaPool) {
+                    df = if (!step2_tested) NA_integer_ else mp$step2$df,
+                    ss = if (!step2_tested) NA_real_ else mp$step2$ss,
+                    ms = if (!step2_tested) NA_real_ else mp$step2$ms,
+                    f = if (!step2_tested) NA_real_ else s2_f,
+                    p = if (!step2_tested) NA_real_ else s2_p,
+                    decision = if (s1_untested) {
+                        .("Not tested (Step 1 could not be evaluated)")
+                    } else if (s1_diff) {
                         .("Not tested (cohort slopes differ)")
-                    } else if (s2_p <= alphaFactor) {
+                    } else if (is.na(s2_p)) {
+                        .("Not tested")
+                    } else if (s2_diff) {
                         jmvcore::format(.("Factor slopes differ (p <= {alpha}) -> Adopt Model 1"), alpha = alphaFactor)
                     } else {
                         jmvcore::format(.("Equal factor slopes (p > {alpha}) -> Proceed to Step 3"), alpha = alphaFactor)
@@ -1131,18 +1156,22 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 # Step 3: Batch Intercepts
                 s3_f <- if (is.nan(mp$step3$f) || is.infinite(mp$step3$f)) NA_real_ else mp$step3$f
                 s3_p <- if (is.nan(mp$step3$p)) NA_real_ else mp$step3$p
+                step3_tested <- step2_tested && !is.na(s2_p) && !s2_diff
+                s3_diff <- step3_tested && !is.na(s3_p) && s3_p <= alphaPool
                 table$addRow(rowKey = "step3", values = list(
                     step = mp$step3$name,
-                    df = mp$step3$df,
-                    ss = mp$step3$ss,
-                    ms = mp$step3$ms,
-                    f = s3_f,
-                    p = s3_p,
-                    decision = if (is.na(s3_p)) {
-                        .("Not tested")
-                    } else if ((!is.na(s1_p) && s1_p <= alphaPool) || (!is.na(s2_p) && s2_p <= alphaFactor)) {
+                    df = if (!step3_tested) NA_integer_ else mp$step3$df,
+                    ss = if (!step3_tested) NA_real_ else mp$step3$ss,
+                    ms = if (!step3_tested) NA_real_ else mp$step3$ms,
+                    f = if (!step3_tested) NA_real_ else s3_f,
+                    p = if (!step3_tested) NA_real_ else s3_p,
+                    decision = if (s1_untested) {
+                        .("Not tested (Step 1 could not be evaluated)")
+                    } else if (s1_diff || s2_diff) {
                         .("Not tested (slopes are unequal)")
-                    } else if (s3_p <= alphaPool) {
+                    } else if (!step3_tested || is.na(s3_p)) {
+                        .("Not tested")
+                    } else if (s3_diff) {
                         jmvcore::format(.("Batch intercepts differ (p <= {alpha}) -> Adopt Model 2"), alpha = alphaPool)
                     } else {
                         jmvcore::format(.("Equal batch intercepts (p > {alpha}) -> Proceed to Step 4"), alpha = alphaPool)
@@ -1152,17 +1181,20 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 # Step 4: Factor Intercepts
                 s4_f <- if (is.nan(mp$step4$f) || is.infinite(mp$step4$f)) NA_real_ else mp$step4$f
                 s4_p <- if (is.nan(mp$step4$p)) NA_real_ else mp$step4$p
+                step4_tested <- step3_tested && !is.na(s3_p) && !s3_diff
                 table$addRow(rowKey = "step4", values = list(
                     step = mp$step4$name,
-                    df = mp$step4$df,
-                    ss = mp$step4$ss,
-                    ms = mp$step4$ms,
-                    f = s4_f,
-                    p = s4_p,
-                    decision = if (is.na(s4_p)) {
-                        .("Not tested")
-                    } else if ((!is.na(s1_p) && s1_p <= alphaPool) || (!is.na(s2_p) && s2_p <= alphaFactor) || (!is.na(s3_p) && s3_p <= alphaPool)) {
+                    df = if (!step4_tested) NA_integer_ else mp$step4$df,
+                    ss = if (!step4_tested) NA_real_ else mp$step4$ss,
+                    ms = if (!step4_tested) NA_real_ else mp$step4$ms,
+                    f = if (!step4_tested) NA_real_ else s4_f,
+                    p = if (!step4_tested) NA_real_ else s4_p,
+                    decision = if (s1_untested) {
+                        .("Not tested (Step 1 could not be evaluated)")
+                    } else if (!step3_tested || s3_diff) {
                         .("Not tested (model already selected)")
+                    } else if (is.na(s4_p)) {
+                        .("Not tested")
                     } else if (s4_p <= alphaFactor) {
                         jmvcore::format(.("Factor intercepts differ (p <= {alpha}) -> Adopt Model 2"), alpha = alphaFactor)
                     } else {
@@ -1189,65 +1221,66 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                         alphaFactor = alphaFactor
                     )
                 )
-                return()
+            } else {
+                table$setNote("multifactor_ancova_note", NULL)
+                f_slopes_val <- if (is.nan(f_slopes) || is.infinite(f_slopes)) NA_real_ else f_slopes
+                p_slopes_val <- if (is.nan(p_slopes)) NA_real_ else p_slopes
+                f_ints_val   <- if (is.nan(f_ints) || is.infinite(f_ints)) NA_real_ else f_ints
+                p_ints_val   <- if (is.nan(p_ints)) NA_real_ else p_ints
+
+                table$addRow(rowKey = "step1", values = list(
+                    step = .("Step 1: Slopes (Batch * Time)"),
+                    df = if (k < 2) NA_integer_ else df_slopes,
+                    ss = if (k < 2) NA_real_ else ss_slopes,
+                    ms = if (k < 2) NA_real_ else ms_slopes,
+                    f = if (k < 2) NA_real_ else f_slopes_val,
+                    p = if (k < 2) NA_real_ else p_slopes_val,
+                    decision = if (k < 2) {
+                        .("Single batch – poolability test not applicable")
+                    } else if (is.na(p_slopes_val)) {
+                        if (!is.na(mse_full) && mse_full == 0) .("Zero residual variance (perfect fit)") else .("Insufficient degrees of freedom for slopes test")
+                    } else if (p_slopes_val <= alphaPool) {
+                        jmvcore::format(.("Slopes differ (p <= {alpha}) -> Adopt Model 1"), alpha = alphaPool)
+                    } else {
+                        jmvcore::format(.("Equal slopes (p > {alpha}) -> Proceed to Step 2"), alpha = alphaPool)
+                    }
+                ))
+
+                table$addRow(rowKey = "step2", values = list(
+                    step = .("Step 2: Intercepts (Batch)"),
+                    df = if (k < 2 || is.na(p_slopes_val) || (!is.na(p_slopes_val) && p_slopes_val <= alphaPool)) NA_integer_ else df_ints,
+                    ss = if (k < 2 || is.na(p_slopes_val) || (!is.na(p_slopes_val) && p_slopes_val <= alphaPool)) NA_real_ else ss_ints,
+                    ms = if (k < 2 || is.na(p_slopes_val) || (!is.na(p_slopes_val) && p_slopes_val <= alphaPool)) NA_real_ else ms_ints,
+                    f = if (k < 2 || is.na(p_slopes_val) || (!is.na(p_slopes_val) && p_slopes_val <= alphaPool)) NA_real_ else f_ints_val,
+                    p = if (k < 2 || is.na(p_slopes_val) || (!is.na(p_slopes_val) && p_slopes_val <= alphaPool)) NA_real_ else p_ints_val,
+                    decision = if (k < 2) {
+                        .("Single batch – poolability test not applicable")
+                    } else if (is.na(p_slopes_val)) {
+                        .("Not tested (slopes poolability test could not be evaluated)")
+                    } else if (!is.na(p_slopes_val) && p_slopes_val <= alphaPool) {
+                        .("Not tested (slopes are unequal)")
+                    } else if (is.na(p_ints_val)) {
+                        if (!is.na(mse_cs) && mse_cs == 0) .("Zero residual variance (perfect fit)") else .("Insufficient degrees of freedom for intercepts test")
+                    } else if (p_ints_val <= alphaPool) {
+                        jmvcore::format(.("Intercepts differ (p <= {alpha}) -> Adopt Model 2"), alpha = alphaPool)
+                    } else {
+                        jmvcore::format(.("Equal intercepts (p > {alpha}) -> Adopt Model 3"), alpha = alphaPool)
+                    }
+                ))
+
+                table$addRow(rowKey = "resid", values = list(
+                    step = .("Residual Error (Full Model)"),
+                    df = df_full,
+                    ss = rss_full,
+                    ms = mse_full,
+                    f = NA_real_,
+                    p = NA_real_,
+                    decision = .("Pooled residual variance across batches")
+                ))
             }
-            f_slopes_val <- if (is.nan(f_slopes) || is.infinite(f_slopes)) NA_real_ else f_slopes
-            p_slopes_val <- if (is.nan(p_slopes)) NA_real_ else p_slopes
-            f_ints_val   <- if (is.nan(f_ints) || is.infinite(f_ints)) NA_real_ else f_ints
-            p_ints_val   <- if (is.nan(p_ints)) NA_real_ else p_ints
 
-            table$addRow(rowKey = "step1", values = list(
-                step = .("Step 1: Slopes (Batch * Time)"),
-                df = if (k < 2) NA_integer_ else df_slopes,
-                ss = if (k < 2) NA_real_ else ss_slopes,
-                ms = if (k < 2) NA_real_ else ms_slopes,
-                f = if (k < 2) NA_real_ else f_slopes_val,
-                p = if (k < 2) NA_real_ else p_slopes_val,
-                decision = if (k < 2) {
-                    .("Single batch – poolability test not applicable")
-                } else if (is.na(p_slopes_val)) {
-                    if (!is.na(mse_full) && mse_full == 0) .("Zero residual variance (perfect fit)") else .("Insufficient degrees of freedom for slopes test")
-                } else if (p_slopes_val <= alphaPool) {
-                    jmvcore::format(.("Slopes differ (p <= {alpha}) -> Adopt Model 1"), alpha = alphaPool)
-                } else {
-                    jmvcore::format(.("Equal slopes (p > {alpha}) -> Proceed to Step 2"), alpha = alphaPool)
-                }
-            ))
-
-            table$addRow(rowKey = "step2", values = list(
-                step = .("Step 2: Intercepts (Batch)"),
-                df = if (k < 2 || is.na(p_slopes_val) || (!is.na(p_slopes_val) && p_slopes_val <= alphaPool)) NA_integer_ else df_ints,
-                ss = if (k < 2 || is.na(p_slopes_val) || (!is.na(p_slopes_val) && p_slopes_val <= alphaPool)) NA_real_ else ss_ints,
-                ms = if (k < 2 || is.na(p_slopes_val) || (!is.na(p_slopes_val) && p_slopes_val <= alphaPool)) NA_real_ else ms_ints,
-                f = if (k < 2 || is.na(p_slopes_val) || (!is.na(p_slopes_val) && p_slopes_val <= alphaPool)) NA_real_ else f_ints_val,
-                p = if (k < 2 || is.na(p_slopes_val) || (!is.na(p_slopes_val) && p_slopes_val <= alphaPool)) NA_real_ else p_ints_val,
-                decision = if (k < 2) {
-                    .("Single batch – poolability test not applicable")
-                } else if (is.na(p_slopes_val)) {
-                    .("Not tested (slopes poolability test could not be evaluated)")
-                } else if (!is.na(p_slopes_val) && p_slopes_val <= alphaPool) {
-                    .("Not tested (slopes are unequal)")
-                } else if (is.na(p_ints_val)) {
-                    if (!is.na(mse_cs) && mse_cs == 0) .("Zero residual variance (perfect fit)") else .("Insufficient degrees of freedom for intercepts test")
-                } else if (p_ints_val <= alphaPool) {
-                    jmvcore::format(.("Intercepts differ (p <= {alpha}) -> Adopt Model 2"), alpha = alphaPool)
-                } else {
-                    jmvcore::format(.("Equal intercepts (p > {alpha}) -> Adopt Model 3"), alpha = alphaPool)
-                }
-            ))
-
-            table$addRow(rowKey = "resid", values = list(
-                step = .("Residual Error (Full Model)"),
-                df = df_full,
-                ss = rss_full,
-                ms = mse_full,
-                f = NA_real_,
-                p = NA_real_,
-                decision = .("Pooled residual variance across batches")
-            ))
-
-            # Dynamic adopted model note
-            model_summary <- if (k < 2) {
+            # Dynamic adopted model note (single-factor and multifactor)
+            model_summary <- if (k < 2 && !isMultifactor) {
                 .("<b>Adopted Structure</b>: Single batch linear regression. No poolability testing.")
             } else if (selectedModelCode == 1) {
                 .("<b>Adopted Structure</b>: Model 1 (Separate slopes and separate intercepts). Batches degrade at different rates.")
@@ -1349,6 +1382,25 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             ))
         },
 
+        .getRegTableStubs = function(proposedShelfLife = 0) {
+            stubs <- list(
+                list(param = .("Intended Storage Condition"), source = .("User Protocol Input")),
+                list(param = .("Long-term Study Duration (Y)"), source = .("Study Data Coverage")),
+                list(param = .("Accelerated Testing Outcome"), source = .("User Protocol Input")),
+                list(param = .("Intermediate Testing Outcome"), source = .("User Protocol Input")),
+                list(param = .("Relevant Supporting Data"), source = .("User Declaration")),
+                list(param = .("Long-term Data Variability"), source = .("User Assessment")),
+                list(param = .("Selected Decision Tree Branch"), source = .("ICH Q1E Logic Engine")),
+                list(param = .("Extrapolation Ceiling"), source = .("Regulatory Ceiling")),
+                list(param = .("Governing Statistical Shelf Life"), source = .("ANCOVA Regression Fit")),
+                list(param = .("ICH Q1E Permitted Shelf Life"), source = .("Regulatory Verdict"))
+            )
+            if (!is.null(proposedShelfLife) && !is.na(proposedShelfLife) && proposedShelfLife > 0) {
+                stubs[[length(stubs) + 1]] <- list(param = .("Proposed / Target Shelf Life"), source = .("User Target Specification"))
+            }
+            stubs
+        },
+
         .evaluateDecisionTree = function(
             t_dur, storageCond, accelResult, intermedResult,
             supportingData, littleChange, proposedShelfLife,
@@ -1358,7 +1410,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (is.null(storageCond) || is.na(storageCond)) storageCond <- "room"
             if (is.null(accelResult) || is.na(accelResult)) accelResult <- "no_change"
             if (is.null(intermedResult) || is.na(intermedResult)) intermedResult <- "not_applicable"
-            if (is.null(supportingData) || is.na(supportingData)) supportingData <- TRUE
+            if (is.null(supportingData) || is.na(supportingData)) supportingData <- FALSE
             if (is.null(littleChange) || is.na(littleChange)) littleChange <- FALSE
             if (is.null(proposedShelfLife) || is.na(proposedShelfLife)) proposedShelfLife <- 0
 
@@ -1376,6 +1428,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
 
             extrapCap <- t_dur
+            potentialCapWithSupport <- NA_real_
+            supportSectionRef <- NULL
             branchTitle <- ""
             guidelineRef <- "ICH Q1E Appendix A"
             capFormula <- "Y"
@@ -1399,12 +1453,18 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                         guidelineRef <- "ICH Q1E Appendix A.1, Section 2.4.1.2"
                     } else {
                         extrapCap <- t_dur
+                        potentialCapWithSupport <- min(2 * t_dur, t_dur + 12)
+                        supportSectionRef <- "ICH Q1E Section 2.4.1.2"
                         capFormula <- "Y (no extrapolation without supporting data)"
                         branchTitle <- .("Room Temp: No accel change, without supporting data (ICH Q1E App. A.1)")
                         guidelineRef <- "ICH Q1E Appendix A.1, Section 2.4.1.2"
                     }
-                } else if (accelResult == "change_observed") {
-                    accelDisplay <- .("Significant change observed within 6 months")
+                } else if (accelResult %in% c("change_observed", "change_refrig_early")) {
+                    accelDisplay <- if (accelResult == "change_refrig_early") {
+                        .("Significant change within first 3 months (evaluated as accelerated change)")
+                    } else {
+                        .("Significant change observed within 6 months")
+                    }
                     if (intermedResult == "no_change") {
                         intermedDisplay <- .("No significant change at intermediate condition")
                         if (supportingData) {
@@ -1414,6 +1474,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                             guidelineRef <- "ICH Q1E Appendix A.1, Section 2.4.2.1"
                         } else {
                             extrapCap <- t_dur
+                            potentialCapWithSupport <- min(1.5 * t_dur, t_dur + 6)
+                            supportSectionRef <- "ICH Q1E Section 2.4.2.1"
                             capFormula <- "Y (no extrapolation without supporting data)"
                             branchTitle <- .("Room Temp: Intermediate stable, no supporting data (ICH Q1E App. A.1)")
                             guidelineRef <- "ICH Q1E Appendix A.1, Section 2.4.2.1"
@@ -1449,6 +1511,8 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                         guidelineRef <- "ICH Q1E Appendix A.2, Section 2.5.1.1"
                     } else {
                         extrapCap <- t_dur
+                        potentialCapWithSupport <- min(1.5 * t_dur, t_dur + 6)
+                        supportSectionRef <- "ICH Q1E Section 2.5.1.1"
                         capFormula <- "Y (no extrapolation without supporting data)"
                         branchTitle <- .("Refrigerated: No accel change, without supporting data (ICH Q1E App. A.2)")
                         guidelineRef <- "ICH Q1E Appendix A.2, Section 2.5.1.1"
@@ -1495,10 +1559,11 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                             prop = private$.formatNum(proposedShelfLife, 1),
                             cap = private$.formatNum(extrapCap, 1)
                         )
-                    } else if (grepl("without supporting data", capFormula, fixed = TRUE)) {
+                    } else if (!is.na(potentialCapWithSupport) && proposedShelfLife <= potentialCapWithSupport) {
                         proposedVerdict <- jmvcore::format(
-                            .("Not Supported: Supporting data required for extrapolation beyond {dur} months (ICH Q1E Section 2.4.1.2)"),
-                            dur = private$.formatNum(t_dur, 1)
+                            .("Not Supported: Supporting data required for extrapolation beyond {dur} months ({section})"),
+                            dur = private$.formatNum(t_dur, 1),
+                            section = supportSectionRef
                         )
                     } else {
                         proposedVerdict <- jmvcore::format(
@@ -1541,19 +1606,48 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
         .populateRegTable = function(shelfRes, attrName = NULL, t_dur = NULL) {
             table <- self$results$regTable
-            table$deleteRows()
 
             dt <- shelfRes$decisionTree
-            if (is.null(dt)) return()
+            if (is.null(dt)) {
+                table$deleteRows()
+                return()
+            }
 
             storage_gl <- if (identical(dt$storageCond, "refrigerated")) {
-                "ICH Q1A (R2) / ICH Q1E Section 2.5"
+                "ICH Q1A (R2) / ICH Q1E Section 2.5.1"
             } else if (identical(dt$storageCond, "frozen")) {
-                "ICH Q1A (R2) / ICH Q1E Section 2.6"
+                "ICH Q1A (R2) / ICH Q1E Section 2.5.2"
             } else {
                 "ICH Q1A (R2) / ICH Q1E Section 2.4"
             }
-            accel_gl <- if (!is.null(dt$guidelineRef) && nzchar(dt$guidelineRef)) dt$guidelineRef else "ICH Q1E Appendix A, Section 2.4.2.1"
+            accel_gl <- if (!is.null(dt$guidelineRef) && nzchar(dt$guidelineRef)) dt$guidelineRef else "ICH Q1E Appendix A"
+            intermed_gl <- if (identical(dt$storageCond, "refrigerated")) {
+                "ICH Q1E Section 2.5.1 (N/A for refrigerated storage)"
+            } else if (identical(dt$storageCond, "frozen")) {
+                "ICH Q1E Section 2.5.2 (N/A for frozen storage)"
+            } else if (dt$accelResult %in% c("change_observed", "change_refrig_early")) {
+                if (identical(dt$intermedResult, "change_observed")) "ICH Q1E Section 2.4.2.2" else "ICH Q1E Section 2.4.2.1"
+            } else {
+                "ICH Q1E Section 2.4.1 (N/A unless accelerated change occurs)"
+            }
+            support_gl <- if (identical(dt$storageCond, "frozen")) {
+                "ICH Q1E Section 2.5.2"
+            } else if (identical(dt$storageCond, "refrigerated")) {
+                if (identical(dt$accelResult, "no_change")) "ICH Q1E Section 2.5.1.1" else "ICH Q1E Section 2.5.1.2"
+            } else if (identical(dt$accelResult, "no_change")) {
+                "ICH Q1E Section 2.4.1.2"
+            } else if (dt$accelResult %in% c("change_observed", "change_refrig_early")) {
+                "ICH Q1E Section 2.4.2.1"
+            } else {
+                "ICH Q1E Section 2.4.1"
+            }
+            variability_gl <- if (identical(dt$storageCond, "frozen")) {
+                "ICH Q1E Section 2.5.2"
+            } else if (identical(dt$storageCond, "refrigerated")) {
+                "ICH Q1E Section 2.5.1.1 / Appendix A.2"
+            } else {
+                "ICH Q1E Section 2.4.1.1 / Appendix A.1"
+            }
 
             rows_data <- list(
                 list(
@@ -1578,19 +1672,19 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     param = .("Intermediate Testing Outcome"),
                     source = .("User Protocol Input"),
                     value = dt$intermedDisplay,
-                    guideline = "ICH Q1E Section 2.4.2.1"
+                    guideline = intermed_gl
                 ),
                 list(
                     param = .("Relevant Supporting Data"),
                     source = .("User Declaration"),
                     value = if (isTRUE(dt$supportingData)) .("Available (pilot batches / packaging)") else .("Not available / unverified"),
-                    guideline = "ICH Q1E Section 2.4.1"
+                    guideline = support_gl
                 ),
                 list(
                     param = .("Long-term Data Variability"),
                     source = .("User Assessment"),
                     value = if (isTRUE(dt$littleChange)) .("Little or no change / low variability") else .("Change and variability observed over time"),
-                    guideline = "ICH Q1E Appendix A Decision Tree"
+                    guideline = variability_gl
                 ),
                 list(
                     param = .("Selected Decision Tree Branch"),
@@ -1627,9 +1721,64 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 )
             }
 
-            for (idx in seq_along(rows_data)) {
-                r <- rows_data[[idx]]
-                table$addRow(rowKey = paste0("reg_row_", idx), values = r)
+            expected_keys <- paste0("reg_row_", seq_along(rows_data))
+            cur_keys <- as.character(unlist(table$rowKeys))
+            if (identical(cur_keys, expected_keys)) {
+                for (idx in seq_along(rows_data)) {
+                    table$setRow(rowKey = expected_keys[idx], values = rows_data[[idx]])
+                }
+            } else {
+                table$deleteRows()
+                for (idx in seq_along(rows_data)) {
+                    table$addRow(rowKey = expected_keys[idx], values = rows_data[[idx]])
+                }
+            }
+        },
+
+        .findCrossing = function(unit_i, modelCode, calcBoundFn, specType, lsl_trans, usl_trans, max_t = 240) {
+            cross_lower <- NA_real_
+            cross_upper <- NA_real_
+
+            if (specType %in% c("lower", "both")) {
+                b_0   <- calcBoundFn(unit_i, 0, modelCode, "lower")
+                b_far <- calcBoundFn(unit_i, max_t, modelCode, "lower")
+                if (is.na(b_0) || is.na(b_far)) {
+                    cross_lower <- NA_real_
+                } else if (b_0 < lsl_trans) {
+                    cross_lower <- 0.0 # Out of specification at time zero
+                } else if (b_far <= lsl_trans) {
+                    cross_lower <- tryCatch({
+                        f_root_lower <- function(t) calcBoundFn(unit_i, t, modelCode, "lower") - lsl_trans
+                        stats::uniroot(f_root_lower, interval = c(0, max_t), tol = 1e-4)$root
+                    }, error = function(e) NA_real_)
+                } else {
+                    cross_lower <- Inf # No crossing within max_t months
+                }
+            }
+
+            if (specType %in% c("upper", "both")) {
+                b_0   <- calcBoundFn(unit_i, 0, modelCode, "upper")
+                b_far <- calcBoundFn(unit_i, max_t, modelCode, "upper")
+                if (is.na(b_0) || is.na(b_far)) {
+                    cross_upper <- NA_real_
+                } else if (b_0 > usl_trans) {
+                    cross_upper <- 0.0
+                } else if (b_far >= usl_trans) {
+                    cross_upper <- tryCatch({
+                        f_root_upper <- function(t) calcBoundFn(unit_i, t, modelCode, "upper") - usl_trans
+                        stats::uniroot(f_root_upper, interval = c(0, max_t), tol = 1e-4)$root
+                    }, error = function(e) NA_real_)
+                } else {
+                    cross_upper <- Inf
+                }
+            }
+
+            if (specType == "lower") {
+                cross_lower
+            } else if (specType == "upper") {
+                cross_upper
+            } else {
+                if (is.na(cross_lower) || is.na(cross_upper)) NA_real_ else min(cross_lower, cross_upper)
             }
         },
 
@@ -1683,53 +1832,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 }
             }
 
-            findCrossing <- function(batch_i, modelCode) {
-                cross_lower <- NA_real_
-                cross_upper <- NA_real_
-
-                if (specType %in% c("lower", "both")) {
-                    b_0   <- calcBound(batch_i, 0, modelCode, "lower")
-                    b_far <- calcBound(batch_i, 240, modelCode, "lower")
-                    if (is.na(b_0) || is.na(b_far)) {
-                        cross_lower <- NA_real_
-                    } else if (b_0 < lsl_trans) {
-                        cross_lower <- 0.0 # Out of specification at time zero
-                    } else if (b_far <= lsl_trans) {
-                        cross_lower <- tryCatch({
-                            f_root_lower <- function(t) calcBound(batch_i, t, modelCode, "lower") - lsl_trans
-                            stats::uniroot(f_root_lower, interval = c(0, 240), tol = 1e-4)$root
-                        }, error = function(e) NA_real_)
-                    } else {
-                        cross_lower <- Inf # No crossing within 240 months
-                    }
-                }
-
-                if (specType %in% c("upper", "both")) {
-                    b_0   <- calcBound(batch_i, 0, modelCode, "upper")
-                    b_far <- calcBound(batch_i, 240, modelCode, "upper")
-                    if (is.na(b_0) || is.na(b_far)) {
-                        cross_upper <- NA_real_
-                    } else if (b_0 > usl_trans) {
-                        cross_upper <- 0.0
-                    } else if (b_far >= usl_trans) {
-                        cross_upper <- tryCatch({
-                            f_root_upper <- function(t) calcBound(batch_i, t, modelCode, "upper") - usl_trans
-                            stats::uniroot(f_root_upper, interval = c(0, 240), tol = 1e-4)$root
-                        }, error = function(e) NA_real_)
-                    } else {
-                        cross_upper <- Inf
-                    }
-                }
-
-                if (specType == "lower") {
-                    return(cross_lower)
-                } else if (specType == "upper") {
-                    return(cross_upper)
-                } else {
-                    if (is.na(cross_lower) || is.na(cross_upper)) return(NA_real_)
-                    return(min(cross_lower, cross_upper))
-                }
-            }
+            max_search_t <- max(240, ceiling(t_max_obs * 2))
 
             # Calculate for each batch
             batchRows <- list()
@@ -1751,7 +1854,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     slp_val <- cf_cl["Time"]
                 }
 
-                stat_shelf <- findCrossing(b, selectedModelCode)
+                stat_shelf <- private$.findCrossing(b, selectedModelCode, calcBound, specType, lsl_trans, usl_trans, max_t = max_search_t)
                 batchRows[[b]] <- list(
                     batch = b,
                     intercept = int_val,
@@ -2076,7 +2179,6 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (!isTRUE(self$options$showBatchPlots)) return()
 
             batchPlotsGroup <- self$results$batchPlots
-            b_cols <- jmvcore::colorPalette(n = max(1L, length(batchLevels)), pal = "jmv", type = "fill")
             extrapCap <- shelfResults$extrapCap
             propShelfVal <- self$options$proposedShelfLife
 
@@ -2086,7 +2188,6 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     batchPlotsGroup$addItem(key = b)
                 }
                 if (b %in% batchPlotsGroup$itemKeys) {
-                    b_col <- b_cols[((idx - 1) %% length(b_cols)) + 1]
                     b_row <- shelfResults$batchRows[[b]]
                     b_stat_shelf <- if (!is.null(b_row$statShelf)) b_row$statShelf else NA_real_
                     b_ich_shelf  <- if (!is.null(b_row$ichShelf)) b_row$ichShelf else NA_real_
@@ -2096,7 +2197,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     b_item <- batchPlotsGroup$get(key = b)
                     b_item$setTitle(jmvcore::format(.("Shelf Life Plot for Batch {batch}"), batch = b))
                     b_item$setState(list(
-                        batch = b, batchIndex = idx, nBatches = length(batchLevels), batchColor = b_col,
+                        batch = b, batchIndex = idx, nBatches = length(batchLevels),
                         obs_df = obs_df[obs_df$Batch == b, , drop = FALSE],
                         pred_df = pred_df[pred_df$Batch == b, , drop = FALSE],
                         specType = specType, lsl = lsl_val, usl = usl_val,
@@ -2380,53 +2481,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 if (boundType == "lower") res$lower else res$upper
             }
 
-            findCrossing <- function(cohort_i, modelCode) {
-                cross_lower <- NA_real_
-                cross_upper <- NA_real_
-
-                if (specType %in% c("lower", "both")) {
-                    b_0   <- calcBound(cohort_i, 0, modelCode, "lower")
-                    b_far <- calcBound(cohort_i, 240, modelCode, "lower")
-                    if (is.na(b_0) || is.na(b_far)) {
-                        cross_lower <- NA_real_
-                    } else if (b_0 < lsl_trans) {
-                        cross_lower <- 0.0 # Out of specification at time zero
-                    } else if (b_far <= lsl_trans) {
-                        cross_lower <- tryCatch({
-                            f_root_lower <- function(t) calcBound(cohort_i, t, modelCode, "lower") - lsl_trans
-                            stats::uniroot(f_root_lower, interval = c(0, 240), tol = 1e-4)$root
-                        }, error = function(e) NA_real_)
-                    } else {
-                        cross_lower <- Inf # No crossing within 240 months
-                    }
-                }
-
-                if (specType %in% c("upper", "both")) {
-                    b_0   <- calcBound(cohort_i, 0, modelCode, "upper")
-                    b_far <- calcBound(cohort_i, 240, modelCode, "upper")
-                    if (is.na(b_0) || is.na(b_far)) {
-                        cross_upper <- NA_real_
-                    } else if (b_0 > usl_trans) {
-                        cross_upper <- 0.0
-                    } else if (b_far >= usl_trans) {
-                        cross_upper <- tryCatch({
-                            f_root_upper <- function(t) calcBound(cohort_i, t, modelCode, "upper") - usl_trans
-                            stats::uniroot(f_root_upper, interval = c(0, 240), tol = 1e-4)$root
-                        }, error = function(e) NA_real_)
-                    } else {
-                        cross_upper <- Inf
-                    }
-                }
-
-                if (specType == "lower") {
-                    return(cross_lower)
-                } else if (specType == "upper") {
-                    return(cross_upper)
-                } else {
-                    if (is.na(cross_lower) || is.na(cross_upper)) return(NA_real_)
-                    return(min(cross_lower, cross_upper))
-                }
-            }
+            max_search_t <- max(240, ceiling(t_max_data * 2))
 
             batchRows <- list()
             for (c_name in levels(dat$Cohort)) {
@@ -2454,7 +2509,7 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     slp_val <- cf_cl["Time"]
                 }
 
-                stat_shelf <- findCrossing(c_name, selectedModelCode)
+                stat_shelf <- private$.findCrossing(c_name, selectedModelCode, calcBound, specType, lsl_trans, usl_trans, max_t = max_search_t)
                 batchRows[[c_name]] <- list(
                     batch = c_name,
                     intercept = int_val,
@@ -4529,7 +4584,12 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             T_acc <- state$arrhTempAcc
             R_gas <- 8.314462618
 
-            t_c_seq <- seq(0, 50, by = 1)
+            T_long <- if (!is.null(state$arrhTempLong)) state$arrhTempLong else 25
+            emp_temps <- if (!is.null(state$emp_pts) && length(state$emp_pts$TempC) > 0) state$emp_pts$TempC else numeric(0)
+            all_temps <- c(0, 50, T_acc, T_long, 30, 5, emp_temps)
+            t_min_c <- floor(min(all_temps, na.rm = TRUE) / 5) * 5
+            t_max_c <- ceiling(max(all_temps, na.rm = TRUE) / 5) * 5
+            t_c_seq <- seq(t_min_c, t_max_c, by = 1)
             t_k_seq <- t_c_seq + 273.15
             inv_T   <- 1000 / t_k_seq
 
@@ -4537,7 +4597,6 @@ mSTABClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             df_line <- data.frame(InvT = inv_T, ln_k = ln_k_seq, TempC = t_c_seq)
 
-            T_long <- if (!is.null(state$arrhTempLong)) state$arrhTempLong else 25
             key_pts <- data.frame(
                 TempC = c(T_acc, 30, T_long, 5),
                 Condition = c(

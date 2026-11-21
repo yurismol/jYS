@@ -621,17 +621,28 @@ test_that("mTAB1 works", {
     expect_true(is.na(df_1lvl_tab$p[1]) || is.nan(df_1lvl_tab$p[1]))
     expect_true(is.na(df_1lvl_tab$stat[1]) || is.nan(df_1lvl_tab$stat[1]))
 
-    # 12b. Multiclass categorical SMD and 3+ group maximum pairwise SMD
+    # 12b. Multiclass categorical SMD reference value (0.60), complete separation, and 3+ group maximum pairwise SMD
+    df_smd_ref <- data.frame(
+        grp = factor(c(rep("G1", 20), rep("G2", 20))),
+        cat3 = factor(c(rep("A", 10), rep("B", 5), rep("C", 5),
+                        rep("A", 5), rep("B", 10), rep("C", 5))),
+        sep2 = factor(c(rep("No", 20), rep("Yes", 20)), levels = c("No", "Yes")),
+        sep3 = factor(c(rep("I", 12), rep("II", 8), rep("III", 20)), levels = c("I", "II", "III"))
+    )
     res_cat_smd <- mTAB1_fn(
-        data = df,
-        vars = c("stage"),
-        group = "group2",
+        data = df_smd_ref,
+        vars = c("cat3", "sep2", "sep3"),
+        group = "grp",
         showSmd = TRUE
     )
     df_cat_smd <- as.data.frame(res_cat_smd$tab1)
-    expect_true(is.numeric(df_cat_smd$smd[1]))
-    expect_true(!is.na(df_cat_smd$smd[1]))
-    expect_gt(df_cat_smd$smd[1], 0)
+    cat3_smd <- df_cat_smd$smd[df_cat_smd$var == "cat3"][1]
+    expect_equal(cat3_smd, sqrt(0.36363636), tolerance = 1e-3)
+    expect_equal(round(cat3_smd, 2), 0.60)
+    expect_true(is.na(df_cat_smd$smd[df_cat_smd$var == "sep2"][1]))
+    expect_true(is.na(df_cat_smd$smd[df_cat_smd$var == "sep3"][1]))
+    expect_true(any(grepl("complete separation", res_cat_smd$tab1$getCell(rowKey = "var_sep2", col = "smd")$footnotes)))
+    expect_true(any(grepl("complete separation", res_cat_smd$tab1$getCell(rowKey = "var_sep3", col = "smd")$footnotes)))
 
     # 12c. 3+ groups SMD footnote
     res_smd_3g <- mTAB1_fn(
@@ -643,17 +654,38 @@ test_that("mTAB1 works", {
     expect_true(!is.null(res_smd_3g$tab1$notes[["smd_max_note"]]))
     expect_true(grepl("maximum pairwise SMD", res_smd_3g$tab1$notes[["smd_max_note"]]$note))
 
-    # 12d. Levene test selection for 3+ groups
+    # 12d. Levene test selection for 3+ groups (unequal vs equal variances + footnote)
+    set.seed(303)
+    df_lev_uneq <- data.frame(
+        g = factor(rep(c("A", "B", "C"), each = 25)),
+        y = c(rnorm(25, 10, 0.4), rnorm(25, 10, 0.5), rnorm(25, 10, 8.0))
+    )
     res_levene_welch <- mTAB1_fn(
-        data = df,
-        vars = c("sbp"),
-        group = "group3",
+        data = df_lev_uneq,
+        vars = "y",
+        group = "g",
         method = "param",
         varEqual = "levene",
         showTestName = TRUE
     )
     df_lev <- as.data.frame(res_levene_welch$tab1)
-    expect_true(df_lev$test[1] %in% c("One-way ANOVA", "Welch's ANOVA"))
+    expect_equal(df_lev$test[1], "Welch's ANOVA")
+    expect_true(!is.null(res_levene_welch$tab1$notes[["levene_note"]]))
+    expect_match(res_levene_welch$tab1$notes[["levene_note"]]$note, "0\\.05|\\.05")
+
+    df_lev_eq <- data.frame(
+        g = factor(rep(c("A", "B", "C"), each = 25)),
+        y = c(rnorm(25, 10, 1.0), rnorm(25, 11, 1.0), rnorm(25, 12, 1.0))
+    )
+    res_levene_eq <- mTAB1_fn(
+        data = df_lev_eq,
+        vars = "y",
+        group = "g",
+        method = "param",
+        varEqual = "levene",
+        showTestName = TRUE
+    )
+    expect_equal(as.data.frame(res_levene_eq$tab1)$test[1], "One-way ANOVA")
 
     # 13. Jamovi header-only .init() lifecycle (0-row header data in .init(), full data in .run())
     df_hdr <- data.frame(
@@ -1240,5 +1272,172 @@ test_that("mTAB1 extended categorical plot types render cleanly, honor pctType/l
         expect_true(file.exists(tmp_sp) && file.info(tmp_sp)$size > 1000)
     }
 })
+
+test_that("mTAB1 pre-populates rows in 0-row .init(), reconciles empty levels, and handles 3-group SMD edge cases", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R"), pattern = "^mtab1\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    # 1. Jamovi 0-row .init() pre-populates tab1, normAudit, and postHoc before .run()
+    df_full <- data.frame(
+        age = c(20, 22, 24, 30, 32, 34, 40, 42, 44),
+        sex = factor(c("M", "F", "M", "F", "M", "F", "M", "F", "M"), levels = c("M", "F")),
+        grp = factor(rep(c("A", "B", "C"), each = 3), levels = c("A", "B", "C"))
+    )
+    opts_init <- mTAB1Options$new(
+        vars = c("age", "sex"),
+        group = "grp",
+        showNormAudit = TRUE,
+        showPostHoc = TRUE,
+        showSmd = TRUE
+    )
+    an_0 <- mTAB1Class$new(options = opts_init, data = NULL)
+    an_0$.setReadDatasetHeaderSource(function(v) df_full[0, unlist(v), drop = FALSE])
+    an_0$.setReadDatasetSource(function(v) df_full[, unlist(v), drop = FALSE])
+    an_0$init()
+    an_0$postInit()
+
+    expect_equal(an_0$results$tab1$rowCount, 4L)
+    expect_equal(an_0$results$normAudit$rowCount, 4L)
+    expect_equal(an_0$results$postHoc$rowCount, 6L)
+    expect_identical(as.character(unlist(an_0$results$tab1$rowKeys)), c("var_age", "var_sex", "var_sex_lvl_M", "var_sex_lvl_F"))
+
+    init_keys_before <- an_0$results$tab1$rowKeys
+    an_0$run(noThrow = FALSE)
+    expect_identical(an_0$results$tab1$rowKeys, init_keys_before)
+    expect_equal(an_0$results$tab1$rowCount, 4L)
+
+    # 2. Unused metadata factor level is pre-populated in .init() and removed in .run() when empty
+    df_empty_lvl <- data.frame(
+        age = c(20, 22, 24, 30, 32, 34),
+        sex = factor(c("M", "F", "M", "F", "M", "F"), levels = c("M", "F", "Ghost")),
+        grp = factor(rep(c("A", "B"), each = 3), levels = c("A", "B"))
+    )
+    opts_ghost <- mTAB1Options$new(vars = c("age", "sex"), group = "grp")
+    an_ghost <- mTAB1Class$new(options = opts_ghost, data = NULL)
+    an_ghost$.setReadDatasetHeaderSource(function(v) df_empty_lvl[0, unlist(v), drop = FALSE])
+    an_ghost$.setReadDatasetSource(function(v) df_empty_lvl[, unlist(v), drop = FALSE])
+    an_ghost$init()
+    an_ghost$postInit()
+    expect_equal(an_ghost$results$tab1$rowCount, 5L)
+    expect_true("var_sex_lvl_Ghost" %in% as.character(unlist(an_ghost$results$tab1$rowKeys)))
+
+    an_ghost$run(noThrow = FALSE)
+    expect_equal(an_ghost$results$tab1$rowCount, 4L)
+    expect_false("var_sex_lvl_Ghost" %in% as.character(unlist(an_ghost$results$tab1$rowKeys)))
+
+    # 3. 3-group categorical SMD: one separated pair yields NA + footnote, while shared-zero-level pair stays finite
+    df_3g <- data.frame(
+        grp = factor(c(rep("A", 10), rep("B", 10), rep("C", 10))),
+        sep_one_pair = factor(c(rep("No", 10), rep("No", 10), rep("Yes", 10))),
+        shared_zero = factor(c(rep("I", 5), rep("II", 5),
+                               rep("I", 2), rep("II", 8),
+                               rep("I", 3), rep("II", 3), rep("III", 4)))
+    )
+    res_3g <- mTAB1(data = df_3g, vars = c("sep_one_pair", "shared_zero"), group = "grp", showSmd = TRUE)
+    tab_3g <- as.data.frame(res_3g$tab1)
+    expect_true(is.na(tab_3g$smd[tab_3g$var == "sep_one_pair"][1]))
+    expect_true(any(grepl("complete separation", res_3g$tab1$getCell(rowKey = "var_sep_one_pair", col = "smd")$footnotes)))
+    sz_smd <- tab_3g$smd[tab_3g$var == "shared_zero"][1]
+    expect_true(is.numeric(sz_smd) && is.finite(sz_smd) && sz_smd > 0)
+})
+
+test_that("mTAB1 Step 2: numeric postHoc stat, normAudit decisions, scale digits, decSymbol, .with_seed, plot droplevels, and YAML", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R"), pattern = "^mtab1\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    # 1. normAudit: Overall blank with groups, forced method wording, small-group footnote, numeric postHoc stat
+    set.seed(12)
+    df_aud <- data.frame(
+        g = factor(c(rep("G1", 10), rep("G2", 10), rep("Tiny", 2)), levels = c("G1", "G2", "Tiny")),
+        x = c(rnorm(10, 0, 1), rnorm(10, 5, 1), 2.1, 2.2)
+    )
+    res_param <- mTAB1(data = df_aud, vars = "x", group = "g", method = "param", showNormAudit = TRUE, showPostHoc = TRUE)
+    aud_df <- as.data.frame(res_param$normAudit)
+    dec_overall <- aud_df$decision[aud_df$grp == "Overall"]
+    expect_true(is.na(dec_overall) || identical(dec_overall, ""))
+    expect_true(all(aud_df$decision[aud_df$grp != "Overall"] %in% c("Normal", "Non-normal")))
+    expect_true("small_groups_note" %in% names(res_param$normAudit$notes))
+    expect_match(res_param$normAudit$notes[["small_groups_note"]]$note, "Tiny: n = 2")
+
+    ph_df <- as.data.frame(res_param$postHoc)
+    expect_true("stat_name" %in% names(ph_df))
+    expect_true(is.numeric(ph_df$stat))
+    expect_true(all(ph_df$stat_name %in% c("t", "W", "q", "z", "χ²", "")))
+
+    # 2. Small-scale precision (troponin-like values) and decSymbol comma handling
+    df_trop <- data.frame(
+        grp = factor(c(rep("Ctrl", 6), rep("Case", 6))),
+        trop = c(0.004, 0.008, 0.010, 0.012, 0.016, 0.020,
+                 0.012, 0.014, 0.018, 0.022, 0.026, 0.030)
+    )
+    res_trop <- mTAB1(data = df_trop, vars = "trop", group = "grp", method = "nonparam")
+    tab_trop <- as.data.frame(res_trop$tab1)
+    expect_match(tab_trop$total[1], "0\\.013|0\\.015")
+    expect_true(all(nchar(sub(".*\\.", "", unlist(regmatches(tab_trop$total[1], gregexpr("[0-9]+\\.[0-9]+", tab_trop$total[1]))))) >= 3L))
+
+    old_outdec <- getOption("OutDec")
+    on.exit(options(OutDec = old_outdec), add = TRUE)
+    options(OutDec = ",")
+    res_comma <- mTAB1(data = df_trop, vars = "trop", group = "grp", method = "nonparam")
+    expect_match(as.data.frame(res_comma$tab1)$total[1], ",")
+    options(OutDec = old_outdec)
+
+    # Also verify self$options$decSymbol / get("decSymbol") takes precedence over OutDec = "."
+    opts_dec <- mTAB1Options$new(vars = "trop", group = "grp", method = "nonparam")
+    opts_dec$.addOption(jmvcore::OptionList$new("decSymbol", ",", options = list(".", ",")))
+    an_dec <- mTAB1Class$new(options = opts_dec, data = df_trop)
+    an_dec$init()
+    an_dec$run(noThrow = FALSE)
+    expect_equal(an_dec$.__enclos_env__$private$.getDecSymbol(), ",")
+    expect_match(as.data.frame(an_dec$results$tab1)$total[1], ",")
+
+    # 3. Large sample (>5000) Shapiro in .run preserves caller .Random.seed
+    set.seed(505)
+    df_big <- data.frame(x = rnorm(5200))
+    invisible(runif(1))
+    seed_before <- .Random.seed
+    res_big <- mTAB1(data = df_big, vars = "x", group = NULL, showNormAudit = TRUE)
+    expect_identical(.Random.seed, seed_before)
+
+    # 4. Continuous plot drops empty group levels so bracket spans active levels (1..2, not 1..3)
+    df_plot_empty <- data.frame(
+        g = factor(c(rep("A", 8), rep("B", 8)), levels = c("A", "B", "Ghost")),
+        y = c(rnorm(8, 10, 1), rnorm(8, 14, 1))
+    )
+    an_pl <- mTAB1Class$new(
+        options = mTAB1Options$new(vars = "y", group = "g", showPlot = TRUE, plotSignif = TRUE),
+        data = df_plot_empty
+    )
+    an_pl$init()
+    an_pl$run(noThrow = FALSE)
+    priv_pl <- an_pl$.__enclos_env__$private
+    p_cont <- priv_pl$.plotContinuousVar(
+        vec = df_plot_empty$y, plot_type = "box_clean", plotVar = "y",
+        group_name = "g", has_group = TRUE,
+        stat_info = an_pl$results$plots$get("y")$state$stat,
+        dec_sym = ".", ggtheme = NULL, theme = NULL
+    )
+    expect_equal(levels(p_cont$data$x), c("A", "B"))
+    path_layers <- Filter(function(l) inherits(l$geom, "GeomPath"), p_cont$layers)
+    expect_true(length(path_layers) >= 1L)
+    expect_equal(max(path_layers[[1]]$data$x), 2)
+
+    # 5. Panel & results YAML checks for flag, varEqual, postHoc stat numeric, and normAudit clearWith
+    uyaml_path <- if (file.exists("jamovi/mtab1.u.yaml")) "jamovi/mtab1.u.yaml" else "../../jamovi/mtab1.u.yaml"
+    ryaml_path <- if (file.exists("jamovi/mtab1.r.yaml")) "jamovi/mtab1.r.yaml" else "../../jamovi/mtab1.r.yaml"
+    uyaml_txt <- paste(readLines(uyaml_path, encoding = "UTF-8"), collapse = "\n")
+    expect_match(uyaml_txt, "name:\\s*flag[\\s\\S]*?enable:\\s*\\(showPval \\|\\| !padjust:none \\|\\| \\(group && showPostHoc\\)\\)", perl = TRUE)
+    expect_match(uyaml_txt, "name:\\s*varEqual\\s*\\n\\s*enable:\\s*\\(!method:nonparam\\)", perl = TRUE)
+
+    ryaml_obj <- yaml::yaml.load_file(ryaml_path)
+    items_by_name <- setNames(ryaml_obj$items, vapply(ryaml_obj$items, `[[`, "", "name"))
+    expect_true("method" %in% items_by_name$normAudit$clearWith)
+    ph_cols <- setNames(items_by_name$postHoc$columns, vapply(items_by_name$postHoc$columns, `[[`, "", "name"))
+    expect_equal(ph_cols$stat_name$type, "text")
+    expect_equal(ph_cols$stat$type, "number")
+})
+
 
 

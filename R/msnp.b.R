@@ -2033,25 +2033,23 @@ mSNPClass <- R6::R6Class(
             }
             
             region_type <- as.integer(self$options$ternaryRegion)
-            palette <- c("#2B5C8F", "#D95F02", "#7570B3", "#E7298A", "#66A61E", "#E6AB02", "#A6761D", "#666666")
-            col_green <- "#2E7D32"
-            col_red <- "#C62828"
+            has_multi_groups <- length(groups) > 1
             
-            col_vec <- character()
+            group_idx_vec <- integer()
+            is_sig_vec <- logical()
             labels_vec <- character()
+            alpha_val <- as.numeric(self$options$alpha)
             
             for (i in seq_len(nrow(counts_mat))) {
                 if (has_multi_groups) {
-                    col_idx <- which(groups == group_names[i])
-                    col_idx <- ((col_idx - 1) %% length(palette)) + 1
-                    col_vec <- c(col_vec, palette[col_idx])
+                    group_idx_vec <- c(group_idx_vec, which(groups == group_names[i])[1])
+                    is_sig_vec <- c(is_sig_vec, FALSE)
                     labels_vec <- c(labels_vec, paste0(marker_names[i], " (", group_names[i], ")"))
                 } else {
+                    is_sig <- FALSE
                     if (isTRUE(self$options$hwTests)) {
                         row_key <- paste(marker_names[i], group_names[i], sep="_")
                         row <- private$g_hwe_results[[row_key]]
-                        is_sig <- FALSE
-                        alpha_val <- as.numeric(self$options$alpha)
                         if (!is.null(row)) {
                             test_p <- if (region_type == 7) {
                                 row$exact_p
@@ -2067,15 +2065,13 @@ mSNPClass <- R6::R6Class(
                                 is_sig <- (test_p < alpha_val)
                             }
                         }
-                        col_vec <- c(col_vec, if (is_sig) col_red else col_green)
-                    } else {
-                        col_vec <- c(col_vec, "#2B5C8F")
                     }
+                    group_idx_vec <- c(group_idx_vec, 1L)
+                    is_sig_vec <- c(is_sig_vec, is_sig)
                     labels_vec <- c(labels_vec, marker_names[i])
                 }
             }
             
-            alpha_val <- as.numeric(self$options$alpha)
             maf_val <- 0.05
             maf_opt <- self$options$mafThreshold
             if (!is.null(maf_opt) && maf_opt != "none") {
@@ -2084,7 +2080,8 @@ mSNPClass <- R6::R6Class(
             
             self$results$hweGroup$ternaryPlot$setState(list(
                 counts_mat = counts_mat,
-                col_vec = col_vec,
+                group_idx = group_idx_vec,
+                is_sig = is_sig_vec,
                 labels_vec = labels_vec,
                 groups = groups,
                 has_multi_groups = has_multi_groups,
@@ -2403,24 +2400,44 @@ mSNPClass <- R6::R6Class(
         
         # ------------------ Plotting functions ------------------
         
-        .plotTernary = function(image, ...) {
+        .plotTernary = function(image, ggtheme = NULL, theme = NULL, ...) {
             state <- image$state
             if (is.null(state) || is.null(state$counts_mat) || nrow(state$counts_mat) == 0) return(FALSE)
             
             counts_mat <- state$counts_mat
-            col_vec <- state$col_vec
             labels_vec <- state$labels_vec
             groups <- state$groups
             has_multi_groups <- state$has_multi_groups
             region_type <- state$region_type
             alpha_val <- if (!is.null(state$alpha)) state$alpha else 0.05
+
+            tinfo <- private$.getSnpThemeInfo(theme, ggtheme)
+            n_rows <- nrow(counts_mat)
+            pal_base <- jmvcore::colorPalette(n = max(3L, length(groups)), pal = tinfo$pal, type = "fill")
+
+            if (has_multi_groups) {
+                group_cols <- jmvcore::colorPalette(n = max(1L, length(groups)), pal = tinfo$pal, type = "fill")
+                col_vec <- group_cols[state$group_idx]
+            } else if (isTRUE(state$hwTests)) {
+                sig_cols <- jmvcore::colorPalette(n = 2L, pal = tinfo$pal, type = "fill")
+                col_ok <- sig_cols[1]
+                col_dev <- sig_cols[2]
+                col_vec <- ifelse(state$is_sig, col_dev, col_ok)
+            } else {
+                single_col <- pal_base[1]
+                col_vec <- rep(single_col, n_rows)
+            }
             
-            palette <- c("#2B5C8F", "#D95F02", "#7570B3", "#E7298A", "#66A61E", "#E6AB02", "#A6761D", "#666666")
-            col_green <- "#2E7D32"
-            col_red <- "#C62828"
-            
-            old_par <- par(mar = c(5.5, 4, 4, 2) + 0.1)
-            on.exit(par(old_par))
+            old_par <- par(
+                mar = c(5.5, 4, 4, 2) + 0.1,
+                bg = tinfo$bg,
+                fg = tinfo$fg,
+                col = tinfo$fg,
+                col.axis = tinfo$fg,
+                col.lab = tinfo$fg,
+                col.main = tinfo$fg
+            )
+            on.exit(par(old_par), add = TRUE)
             
             pos_choices <- c(3, 4, 2, 1)
             pos_vec <- rep(pos_choices, length.out = nrow(counts_mat))
@@ -2433,6 +2450,7 @@ mSNPClass <- R6::R6Class(
                 markerbgcol = col_vec, 
                 markerlab = NULL,
                 markerpos = pos_vec,
+                curvecols = rep(tinfo$fg, 5),
                 mcex = 0.8,
                 cex = 1.5,
                 vertex.cex = 1.2,
@@ -2447,8 +2465,8 @@ mSNPClass <- R6::R6Class(
             par(xpd = TRUE)
             
             if (has_multi_groups) {
-                legend(0, -0.08, legend = groups, col = palette[1:length(groups)], pch = 19, 
-                       cex = 1.1, horiz = TRUE, xjust = 0.5, bty = "n")
+                legend(0, -0.08, legend = groups, col = group_cols[seq_along(groups)], pch = 19, 
+                       text.col = tinfo$fg, cex = 1.1, horiz = TRUE, xjust = 0.5, bty = "n")
             } else if (isTRUE(state$hwTests)) {
                 reg_t <- if (!is.null(state$region_type)) state$region_type else 1
                 leg_text <- if (reg_t == 7) {
@@ -2459,30 +2477,31 @@ mSNPClass <- R6::R6Class(
                     c(.("HWE compliant"), .("HWE deviation"))
                 }
                 legend(0, -0.08, legend = leg_text, 
-                       col = c(col_green, col_red), pch = 19, 
-                       cex = 1.1, horiz = TRUE, xjust = 0.5, bty = "n")
+                       col = c(col_ok, col_dev), pch = 19, 
+                       text.col = tinfo$fg, cex = 1.1, horiz = TRUE, xjust = 0.5, bty = "n")
             } else {
                 legend(0, -0.08, legend = .("Markers"), 
-                       col = "#2B5C8F", pch = 19, 
-                       cex = 1.1, horiz = TRUE, xjust = 0.5, bty = "n")
+                       col = single_col, pch = 19, 
+                       text.col = tinfo$fg, cex = 1.1, horiz = TRUE, xjust = 0.5, bty = "n")
             }
             
             if (isTRUE(state$ternaryShowMAF)) {
+                maf_col <- pal_base[3]
                 maf_val <- state$maf_val
                 x_left  <- 2 * (maf_val - 0.5) / sqrt(3)
                 x_right <- 2 * (0.5 - maf_val) / sqrt(3)
                 y_height <- 2 * maf_val
                 
                 segments(x0 = x_left, y0 = 0, x1 = x_left, y1 = y_height, 
-                         col = "#D32F2F", lty = "longdash", lwd = 1.5)
+                         col = maf_col, lty = "longdash", lwd = 1.5)
                 segments(x0 = x_right, y0 = 0, x1 = x_right, y1 = y_height, 
-                         col = "#D32F2F", lty = "longdash", lwd = 1.5)
+                         col = maf_col, lty = "longdash", lwd = 1.5)
                 
                 maf_label <- jmvcore::format(.("MAF = {val}"), val = maf_val)
                 text(x_left + 0.01, y_height + 0.02, maf_label, 
-                     adj = c(0, 0.5), col = "#D32F2F", cex = 0.8)
+                     adj = c(0, 0.5), col = maf_col, cex = 0.8)
                 text(x_right - 0.01, y_height + 0.02, maf_label, 
-                     adj = c(1, 0.5), col = "#D32F2F", cex = 0.8)
+                     adj = c(1, 0.5), col = maf_col, cex = 0.8)
             }
             
             TRUE

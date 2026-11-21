@@ -310,6 +310,14 @@ mUIClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
         },
 
+        .getUiTheme = function(theme) {
+            fg <- if (!is.null(theme) && !is.null(theme$color) && length(theme$color) >= 1L) theme$color[1] else "#333333"
+            bg <- if (!is.null(theme) && !is.null(theme$fill) && length(theme$fill) >= 1L) theme$fill[1] else "#FFFFFF"
+            pal <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
+            cols <- jmvcore::colorPalette(n = 3L, pal = pal, type = "fill")
+            list(fg = fg, bg = bg, pal = pal, cols = cols)
+        },
+
         .plotTGR=function(image, ggtheme, theme, ...) {
             ref  <- self$options$ref
             test <- self$options$test
@@ -323,18 +331,29 @@ mUIClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             notna <- !(is.na(Vtest) | is.na(Vref))
             Vref  <- Vref[notna]
             Vtest <- Vtest[notna]
-            
+
+            ui_theme <- private$.getUiTheme(theme)
+            old_par <- graphics::par(
+                bg = ui_theme$bg,
+                fg = ui_theme$fg,
+                col = ui_theme$fg,
+                col.axis = ui_theme$fg,
+                col.lab = ui_theme$fg,
+                col.main = ui_theme$fg
+            )
+            on.exit(graphics::par(old_par), add = TRUE)
+
             #self$results$text$setContent(dat[[ref]])
             ua   <- UncertainInterval::ui.nonpar(Vref, Vtest)
-            par  <- UncertainInterval::quality.threshold.uncertain(Vref, Vtest, ua[1], ua[2])
-            if (par$direction=="<") cols <- c("red", "blue") else cols <- c("blue", "red")
+            ui_qual <- UncertainInterval::quality.threshold.uncertain(Vref, Vtest, ua[1], ua[2])
+            cols <- if (ui_qual$direction == "<") ui_theme$cols[1:2] else rev(ui_theme$cols[1:2])
             decopt <- getOption("OutDec")
             options(OutDec=".")
-	    p    <- UncertainInterval::TG.ROC(Vref, Vtest, plot=TRUE,
+            on.exit(options(OutDec = decopt), add = TRUE)
+            p    <- UncertainInterval::TG.ROC(Vref, Vtest, plot=TRUE,
                     model=self$options$model,
                     Se.criterion=self$options$minSe/100, Sp.criterion=self$options$minSp/100)
-            options(OutDec=decopt)
-	    lth  <- p["L"]; uth = p["U"]
+            lth  <- p["L"]; uth = p["U"]
             #title(xlab=key, ylab="Sens-Spec")
             #is <- get.intersection(dat[[ref]], dat[[key]], model=c("kernel", "binormal", "ordinal")[3])
             #text(par$intersection, 0, signif(par$intersection, 4))
@@ -343,7 +362,7 @@ mUIClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (self$options$polygon) {
               x <- c(lth, uth, uth, lth)
               y <- c(-0.1, -0.1, 1.1, 1.1)
-              polygon(x, y, angle=45, density=5, border=NA, col="red")
+              polygon(x, y, angle=45, density=5, border=NA, col=grDevices::adjustcolor(ui_theme$cols[1], alpha.f=0.45))
             }
 
             #text(lth*0.9, 1.02, ref)
@@ -357,15 +376,27 @@ mUIClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             state <- image$state
             if (is.null(state) || is.null(state$roc)) return(FALSE)
 
+            ui_theme <- private$.getUiTheme(theme)
+            old_par <- graphics::par(
+                bg = ui_theme$bg,
+                fg = ui_theme$fg,
+                col = ui_theme$fg,
+                col.axis = ui_theme$fg,
+                col.lab = ui_theme$fg,
+                col.main = ui_theme$fg
+            )
+            on.exit(graphics::par(old_par), add = TRUE)
+
             test <- self$options$test
             key  <- image$key
-            pal_theme <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
-            cols <- jmvcore::colorPalette(n = max(1L, length(test)), pal = pal_theme, type = "fill")
+            cols <- jmvcore::colorPalette(n = max(1L, length(test)), pal = ui_theme$pal, type = "fill")
             col  <- cols[which(test == key)]
             show_roc_cut <- self$options$show_roc_cut
-	    p <- pROC::plot.roc(state$roc, col=col,
+            p <- pROC::plot.roc(state$roc, col=col,
                  legacy.axes=FALSE, thresholds="best",
                  print.thres=show_roc_cut, print.thres.col=col, print.auc=TRUE, print.thres.pch=19,
+                 identity.col=grDevices::adjustcolor(ui_theme$fg, alpha.f=0.55),
+                 grid.col=grDevices::adjustcolor(ui_theme$fg, alpha.f=0.25),
                  ci=!is.null(state$roc$ci), ci.col=col, ci.type=c("bars", "shape", "no")[2],
                  xlab=.("Specificity"), ylab=.("Sensitivity"),
                  print.thres.best.method="youden")
@@ -381,19 +412,30 @@ mUIClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             dat  <- private$.replaceLevels(vars = key)
             if (is.null(dat) || nrow(dat) == 0) return(FALSE)
 
-	    p <- UncertainInterval::plotMD(dat[[ref]], dat[[key]], plot=TRUE,
+            ui_theme <- private$.getUiTheme(theme)
+            old_par <- graphics::par(
+                bg = ui_theme$bg,
+                fg = ui_theme$fg,
+                col = ui_theme$fg,
+                col.axis = ui_theme$fg,
+                col.lab = ui_theme$fg,
+                col.main = ui_theme$fg
+            )
+            on.exit(graphics::par(old_par), add = TRUE)
+
+            p <- UncertainInterval::plotMD(dat[[ref]], dat[[key]], plot=TRUE,
                 intersection='Youden',
-		model=ifelse(self$options$model=="none","kernel","binormal"))
+                model=ifelse(self$options$model=="none","kernel","binormal"))
             if (self$options$UImethod!="noUI") {
-              abline(v=state$lth, col="red", lty=2, lwd=2)
-              abline(v=state$uth, col="red", lty=2, lwd=2)
+              abline(v=state$lth, col=ui_theme$cols[1], lty=2, lwd=2)
+              abline(v=state$uth, col=ui_theme$cols[1], lty=2, lwd=2)
               if (self$options$polygon) {
                 x <- c(state$lth, state$uth, state$uth, state$lth)
                 y <- c(-0.1, -0.1, 100, 100)
-                polygon(x, y, angle=45, density=5, border=NA, col="red")
+                polygon(x, y, angle=45, density=5, border=NA, col=grDevices::adjustcolor(ui_theme$cols[1], alpha.f=0.45))
               }
             } else if (self$options$youden && !is.null(state$lth) && !is.na(state$lth)) {
-              abline(v=state$lth, col="green", lty=3, lwd=3)
+              abline(v=state$lth, col=ui_theme$cols[2], lty=3, lwd=3)
             }
             print(p)
             return(TRUE)

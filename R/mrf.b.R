@@ -17,8 +17,8 @@ mRFClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             self$results$predClass$set(keys, titles, descriptions, measureTypes)
             
             keys <- "predProb"
-            titles <- .("Predicted Probability")
-            descriptions <- .("Random Forest Predicted Probability")
+            titles <- .("Predicted Class Probability")
+            descriptions <- .("Random Forest Predicted Class Probability (Max-Class)")
             measureTypes <- "continuous"
             self$results$predProb$set(keys, titles, descriptions, measureTypes)
         },
@@ -62,7 +62,8 @@ mRFClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 jmvcore::reject(.("The dataset has too few complete cases to train the model."))
             }
 
-            y <- as.factor(clean_data[[dep]])
+            clean_data[[dep]] <- droplevels(as.factor(clean_data[[dep]]))
+            y <- clean_data[[dep]]
             y_levels <- levels(y)
 
             if (length(y_levels) < 2) {
@@ -96,26 +97,66 @@ mRFClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             )
         },
 
+        .alignRfProbMatrix = function(prob_mat, y_levels) {
+            if (is.null(prob_mat) || !is.matrix(prob_mat)) return(prob_mat)
+            aligned <- matrix(0, nrow = nrow(prob_mat), ncol = length(y_levels),
+                              dimnames = list(NULL, y_levels))
+            na_rows <- apply(prob_mat, 1, function(r) any(is.na(r)))
+            valid_rows <- !na_rows
+            if (any(na_rows)) {
+                aligned[na_rows, ] <- NA_real_
+            }
+            p_cols <- colnames(prob_mat)
+            if (any(valid_rows)) {
+                if (!is.null(p_cols)) {
+                    common_cols <- intersect(p_cols, y_levels)
+                    if (length(common_cols) > 0) {
+                        aligned[valid_rows, common_cols] <- prob_mat[valid_rows, common_cols, drop = FALSE]
+                    }
+                } else if (ncol(prob_mat) == length(y_levels)) {
+                    aligned[valid_rows, ] <- prob_mat[valid_rows, , drop = FALSE]
+                }
+            }
+            aligned
+        },
+
+        .fitRangerModel = function(ctx, data_sub, importance = "none", quiet_unused = FALSE) {
+            call_fit <- function() {
+                ranger::ranger(
+                    formula = ctx$rf_formula,
+                    data = data_sub,
+                    num.trees = ctx$ntree,
+                    mtry = ctx$mtry_val,
+                    min.node.size = ctx$nodesize,
+                    max.depth = if (ctx$maxdepth == 0) NULL else ctx$maxdepth,
+                    sample.fraction = ctx$sample_fraction,
+                    importance = importance,
+                    probability = TRUE,
+                    seed = ctx$seed_val
+                )
+            }
+            if (!quiet_unused) {
+                return(try(call_fit(), silent = TRUE))
+            }
+            try(withCallingHandlers(
+                call_fit(),
+                warning = function(w) {
+                    if (grepl("Dropped unused factor level", conditionMessage(w), fixed = TRUE)) {
+                        invokeRestart("muffleWarning")
+                    }
+                }
+            ), silent = TRUE)
+        },
+
         .fitFullRf = function(ctx) {
             set.seed(ctx$seed_val)
-            fit_full <- try(ranger::ranger(
-                formula = ctx$rf_formula,
-                data = ctx$clean_data,
-                num.trees = ctx$ntree,
-                mtry = ctx$mtry_val,
-                min.node.size = ctx$nodesize,
-                max.depth = if (ctx$maxdepth == 0) NULL else ctx$maxdepth,
-                sample.fraction = ctx$sample_fraction,
-                importance = ctx$ranger_imp,
-                probability = TRUE,
-                seed = ctx$seed_val
-            ), silent = TRUE)
+            fit_full <- private$.fitRangerModel(ctx, ctx$clean_data, importance = ctx$ranger_imp, quiet_unused = FALSE)
 
             if (inherits(fit_full, "try-error")) {
                 jmvcore::reject(jmvcore::format(.("Error during Random Forest fitting: {err}"), err = as.character(fit_full)))
             }
 
-            oob_prob_mat <- fit_full$predictions
+            oob_prob_mat <- private$.alignRfProbMatrix(fit_full$predictions, ctx$y_levels)
             oob_pred_idx <- max.col(oob_prob_mat, ties.method = "first")
             oob_pred_labels <- ctx$y_levels[oob_pred_idx]
             valid_oob <- !is.na(oob_pred_labels)
@@ -123,7 +164,7 @@ mRFClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             oob_error <- if (!is.na(oob_acc)) 100 - oob_acc else NA
 
             train_pred_obj <- predict(fit_full, data = ctx$clean_data)
-            train_prob_mat <- train_pred_obj$predictions
+            train_prob_mat <- private$.alignRfProbMatrix(train_pred_obj$predictions, ctx$y_levels)
             train_pred_idx <- max.col(train_prob_mat, ties.method = "first")
             train_pred_labels <- ctx$y_levels[train_pred_idx]
             train_acc <- mean(train_pred_labels == as.character(ctx$y)) * 100
@@ -147,30 +188,29 @@ mRFClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             test_idx_list <- list()
             for (c_idx in seq_along(y_levels)) {
                 idx_c <- which(as.integer(ctx$y) == c_idx)
-                n_test_c <- max(1, round(length(idx_c) * ctx$val_split))
-                test_idx_list[[c_idx]] <- sample(idx_c, n_test_c)
+                if (length(idx_c) == 0) next
+                if (length(idx_c) > 1L) {
+                    n_test_c <- min(length(idx_c) - 1L, max(1L, as.integer(round(length(idx_c) * ctx$val_split))))
+                    test_idx_list[[c_idx]] <- sample(idx_c, n_test_c)
+                } else {
+                    test_idx_list[[c_idx]] <- idx_c
+                }
             }
             test_idx <- unlist(test_idx_list)
-            train_idx <- setdiff(1:nrow(ctx$clean_data), test_idx)
+            train_idx <- setdiff(seq_len(nrow(ctx$clean_data)), test_idx)
 
-            fit_val <- try(ranger::ranger(
-                formula = ctx$rf_formula,
-                data = ctx$clean_data[train_idx, , drop = FALSE],
-                num.trees = ctx$ntree,
-                mtry = ctx$mtry_val,
-                min.node.size = ctx$nodesize,
-                max.depth = if (ctx$maxdepth == 0) NULL else ctx$maxdepth,
-                sample.fraction = ctx$sample_fraction,
-                probability = TRUE,
-                seed = ctx$seed_val
-            ), silent = TRUE)
+            fit_val <- if (length(train_idx) > 0 && length(test_idx) > 0) {
+                private$.fitRangerModel(ctx, ctx$clean_data[train_idx, , drop = FALSE], quiet_unused = TRUE)
+            } else {
+                try(stop("Insufficient training observations for hold-out split."), silent = TRUE)
+            }
 
             val_acc <- NA
             val_prob <- NULL
             val_pred <- NULL
             if (!inherits(fit_val, "try-error")) {
                 val_pred_obj <- predict(fit_val, data = ctx$clean_data[test_idx, , drop = FALSE])
-                val_prob <- val_pred_obj$predictions
+                val_prob <- private$.alignRfProbMatrix(val_pred_obj$predictions, y_levels)
                 val_pred_idx <- max.col(val_prob, ties.method = "first")
                 val_pred <- y_levels[val_pred_idx]
                 val_acc <- mean(val_pred == as.character(ctx$y[test_idx])) * 100
@@ -186,7 +226,7 @@ mRFClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 idx_by_class <- split(1:length(y_vec), y_vec)
                 folds <- vector("list", k)
                 for (class_idx in idx_by_class) {
-                    shuffled <- sample(class_idx)
+                    shuffled <- if (length(class_idx) > 1L) sample(class_idx) else class_idx
                     groups <- cut(seq_along(shuffled), breaks = k, labels = FALSE)
                     for (i in 1:k) {
                         folds[[i]] <- c(folds[[i]], shuffled[groups == i])
@@ -206,22 +246,13 @@ mRFClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 t_idx <- folds[[i]]
                 tr_idx <- setdiff(1:nrow(ctx$clean_data), t_idx)
 
-                fit_cv <- try(ranger::ranger(
-                    formula = ctx$rf_formula,
-                    data = ctx$clean_data[tr_idx, , drop = FALSE],
-                    num.trees = ctx$ntree,
-                    mtry = ctx$mtry_val,
-                    min.node.size = ctx$nodesize,
-                    max.depth = if (ctx$maxdepth == 0) NULL else ctx$maxdepth,
-                    sample.fraction = ctx$sample_fraction,
-                    probability = TRUE,
-                    seed = ctx$seed_val
-                ), silent = TRUE)
+                fit_cv <- private$.fitRangerModel(ctx, ctx$clean_data[tr_idx, , drop = FALSE], quiet_unused = TRUE)
 
                 if (!inherits(fit_cv, "try-error")) {
                     p_obj <- predict(fit_cv, data = ctx$clean_data[t_idx, , drop = FALSE])
-                    cv_pred_probs[t_idx, ] <- p_obj$predictions
-                    pred_idx <- max.col(p_obj$predictions, ties.method = "first")
+                    p_aligned <- private$.alignRfProbMatrix(p_obj$predictions, y_levels)
+                    cv_pred_probs[t_idx, ] <- p_aligned
+                    pred_idx <- max.col(p_aligned, ties.method = "first")
                     cv_preds[t_idx] <- y_levels[pred_idx]
                 } else {
                     cv_errors <- cv_errors + 1
@@ -375,7 +406,7 @@ mRFClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     seed = ctx$seed_val
                 ), silent = TRUE)
                 if (!inherits(fit_tmp, "try-error")) {
-                    tmp_preds <- fit_tmp$predictions
+                    tmp_preds <- private$.alignRfProbMatrix(fit_tmp$predictions, ctx$y_levels)
                     if (is.matrix(tmp_preds) && nrow(tmp_preds) > 0) {
                         tmp_pred_idx <- max.col(tmp_preds, ties.method = "first")
                         tmp_pred_labels <- ctx$y_levels[tmp_pred_idx]
@@ -934,8 +965,6 @@ mRFClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 ggtheme = ggtheme,
                 theme = theme,
                 options = self$options,
-                defaultTrainColor = "#2E8B57",
-                defaultCvColor = "#3366B2",
                 mainTitle = .("ROC Analysis Comparison"),
                 kfoldLabel = .("K-Fold Cross-Validation (AUC = {auc})")
             )
@@ -1034,7 +1063,7 @@ mRFClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     tmp_data[[var_name]] <- factor(grid_vals[g_idx], levels = levels(as.factor(col_data)))
                 }
                 pred_obj <- predict(model, data = tmp_data)
-                mean_probs <- colMeans(pred_obj$predictions)
+                mean_probs <- colMeans(private$.alignRfProbMatrix(pred_obj$predictions, y_levels))
 
                 if (C == 2) {
                     results[[g_idx]] <- data.frame(

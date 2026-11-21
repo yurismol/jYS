@@ -46,8 +46,8 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             
             # Predict Prob
             keys <- "predProb"
-            titles <- .("Predicted Probability")
-            descriptions <- .("MLP Classifier Predicted Probability")
+            titles <- .("Predicted Class Probability")
+            descriptions <- .("MLP Classifier Predicted Class Probability (Max-Class)")
             measureTypes <- "continuous"
             self$results$predProb$set(keys, titles, descriptions, measureTypes)
         },
@@ -71,8 +71,9 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             cv_res <- private$.runMlpKfold(ctx)
 
             private$.populateMlpInfoTable(ctx, full_res$train_acc, ho_res$val_acc, cv_res$cv_acc)
-            private$.populateMlpMisclassified(ctx, full_res)
-            private$.populateMlpRiskStrat(ctx, full_res)
+            eval_ctx <- private$.buildMlpEvalContext(ctx, full_res, ho_res, cv_res)
+            private$.populateMlpMisclassified(ctx, eval_ctx)
+            private$.populateMlpRiskStrat(ctx, eval_ctx)
             private$.populateMlpImportance(ctx, full_res)
             private$.populateMlpTopology(ctx, full_res$fit_full)
             private$.populateMlpLearningCurve(ctx, ho_res)
@@ -123,7 +124,8 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 jmvcore::reject(.("The dataset has too few complete cases to train the neural network."))
             }
 
-            y <- as.factor(clean_data_raw[[dep]])
+            clean_data_raw[[dep]] <- droplevels(as.factor(clean_data_raw[[dep]]))
+            y <- clean_data_raw[[dep]]
             y_levels <- levels(y)
             if (length(y_levels) < 2) {
                 jmvcore::reject(.("The dependent variable must have at least 2 levels."))
@@ -214,8 +216,13 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             test_idx_list <- list()
             for (c_idx in seq_along(ctx$y_levels)) {
                 idx_c <- which(as.integer(ctx$y) == c_idx)
-                n_test_c <- max(1, round(length(idx_c) * ctx$val_split))
-                test_idx_list[[c_idx]] <- sample(idx_c, n_test_c)
+                if (length(idx_c) == 0) next
+                if (length(idx_c) > 1L) {
+                    n_test_c <- min(length(idx_c) - 1L, max(1L, as.integer(round(length(idx_c) * ctx$val_split))))
+                    test_idx_list[[c_idx]] <- sample(idx_c, n_test_c)
+                } else {
+                    test_idx_list[[c_idx]] <- idx_c
+                }
             }
             test_idx <- unlist(test_idx_list)
             train_idx <- setdiff(1:nrow(ctx$clean_data_raw), test_idx)
@@ -271,7 +278,7 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 idx_by_class <- split(1:length(y_vec), y_vec)
                 folds <- vector("list", k)
                 for (class_idx in idx_by_class) {
-                    shuffled <- sample(class_idx)
+                    shuffled <- if (length(class_idx) > 1L) sample(class_idx) else class_idx
                     groups <- cut(seq_along(shuffled), breaks = k, labels = FALSE)
                     for (i in 1:k) {
                         folds[[i]] <- c(folds[[i]], shuffled[groups == i])
@@ -373,28 +380,63 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
         },
 
-        .populateMlpMisclassified = function(ctx, full_res) {
+        .buildMlpEvalContext = function(ctx, full_res, ho_res, cv_res) {
+            eval_prob_mat <- full_res$train_prob_mat
+            eval_y <- ctx$y
+            eval_row_ids <- as.integer(rownames(ctx$clean_data))
+            eval_scope <- "insample"
+            partition <- ctx$partition
+
+            if (partition == "kfold" && cv_res$cv_errors == 0 && !is.null(cv_res$cv_pred_probs)) {
+                eval_prob_mat <- private$.mlpProbMat(cv_res$cv_pred_probs, ctx$C)
+                eval_scope <- "kfold"
+            } else if (partition == "holdout" && !inherits(ho_res$fit_val, "try-error") && !is.null(ho_res$val_prob) && !is.null(ho_res$test_idx)) {
+                eval_prob_mat <- private$.mlpProbMat(ho_res$val_prob, ctx$C)
+                eval_y <- ctx$y[ho_res$test_idx]
+                eval_row_ids <- eval_row_ids[ho_res$test_idx]
+                eval_scope <- "holdout"
+            }
+            colnames(eval_prob_mat) <- ctx$y_levels
+            eval_pred_idx <- max.col(eval_prob_mat, ties.method = "first")
+            eval_pred_labels <- ctx$y_levels[eval_pred_idx]
+            eval_scope_note <- switch(eval_scope,
+                holdout = .("Evaluated on the hold-out validation set (out-of-sample)."),
+                kfold = .("Evaluated using K-fold cross-validation predictions (out-of-sample)."),
+                insample = .("Validation predictions unavailable; evaluated in-sample using the full-dataset model."),
+                NULL
+            )
+
+            list(
+                eval_prob_mat = eval_prob_mat,
+                eval_y = eval_y,
+                eval_row_ids = eval_row_ids,
+                eval_pred_idx = eval_pred_idx,
+                eval_pred_labels = eval_pred_labels,
+                eval_scope_note = eval_scope_note
+            )
+        },
+
+        .populateMlpMisclassified = function(ctx, eval_ctx) {
             if (!self$options$show_misclassified) return()
 
             misc_table <- self$results$misclassifiedTable
             misc_table$deleteRows()
 
-            orig_row_nums <- as.integer(rownames(ctx$clean_data))
-            actual_chars <- as.character(ctx$y)
+            orig_row_nums <- eval_ctx$eval_row_ids
+            actual_chars <- as.character(eval_ctx$eval_y)
             y_levels <- ctx$y_levels
-            train_pred_labels <- y_levels[full_res$train_pred]
 
             misc_count <- 0
             max_misc_rows <- 100
 
             for (i in seq_along(actual_chars)) {
                 act_val <- actual_chars[i]
-                pred_val <- train_pred_labels[i]
+                pred_val <- eval_ctx$eval_pred_labels[i]
 
                 if (!is.na(act_val) && !is.na(pred_val) && act_val != pred_val) {
                     misc_count <- misc_count + 1
                     if (misc_count <= max_misc_rows) {
-                        max_p <- full_res$train_prob_mat[i, full_res$train_pred[i]]
+                        max_p <- eval_ctx$eval_prob_mat[i, eval_ctx$eval_pred_idx[i]]
 
                         err_str <- if (ctx$C == 2) {
                             if (act_val == y_levels[1] && pred_val == y_levels[2]) {
@@ -424,9 +466,10 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             } else {
                 misc_table$setNote("n_misc", NULL)
             }
+            misc_table$setNote("eval_scope_note", eval_ctx$eval_scope_note)
         },
 
-        .populateMlpRiskStrat = function(ctx, full_res) {
+        .populateMlpRiskStrat = function(ctx, eval_ctx) {
             if (!self$options$show_risk_strat) return()
 
             risk_table <- self$results$riskTable
@@ -442,13 +485,14 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             if (ctx$C == 2 && length(ctx$y_levels) == 2) {
                 pos_level <- ctx$y_levels[2]
-                pos_probs <- full_res$train_prob_mat[, 2]
-                y_pos <- (ctx$y == pos_level)
-                N_clean <- length(ctx$y)
+                pos_probs <- eval_ctx$eval_prob_mat[, pos_level]
+                valid_mask <- !is.na(pos_probs)
+                y_pos <- (eval_ctx$eval_y == pos_level)
+                N_clean <- sum(valid_mask)
 
-                idx_low <- pos_probs < low
-                idx_mod <- pos_probs >= low & pos_probs < high
-                idx_high <- pos_probs >= high
+                idx_low <- valid_mask & (pos_probs < low)
+                idx_mod <- valid_mask & (pos_probs >= low & pos_probs < high)
+                idx_high <- valid_mask & (pos_probs >= high)
 
                 cats <- list(
                     list(name_key = .("Low Risk"), range = paste0("< ", round(low * 100, 1), "%"), idx = idx_low),
@@ -456,7 +500,7 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     list(name_key = .("High Risk"), range = paste0("≥ ", round(high * 100, 1), "%"), idx = idx_high)
                 )
 
-                tot_events <- sum(y_pos, na.rm = TRUE)
+                tot_events <- sum(y_pos[valid_mask], na.rm = TRUE)
                 for (c_item in cats) {
                     cnt <- sum(c_item$idx, na.rm = TRUE)
                     ev <- sum(y_pos[c_item$idx], na.rm = TRUE)
@@ -483,6 +527,7 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     events = tot_events,
                     event_rate = tot_rate
                 ))
+                risk_table$setNote("eval_scope_note", eval_ctx$eval_scope_note)
             }
         },
 
@@ -951,6 +996,13 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         },
 
         .saveMlpPredictions = function(ctx, fit_full) {
+            info_table <- self$results$infoTable
+            if (isTRUE(self$options$predClass) || isTRUE(self$options$predProb)) {
+                info_table$setNote("save_scope_note", .("Saved predictions (predClass / predProb) use the full-dataset model (in-sample)."))
+            } else {
+                info_table$setNote("save_scope_note", NULL)
+            }
+
             if (!((self$options$predClass && self$results$predClass$isNotFilled()) ||
                   (self$options$predProb && self$results$predProb$isNotFilled()))) {
                 return()
@@ -1115,7 +1167,6 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             
             out_act_name <- activations[L]
             out_act_label <- if (out_act_name == "sigmoid") .("Sigmoid")
-                             else if (out_act_name == "identity") .("Identity (Linear)")
                              else if (out_act_name == "softmax") "Softmax"
                              else out_act_name
             
@@ -1199,11 +1250,101 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 ggtheme = ggtheme,
                 theme = theme,
                 options = self$options,
-                defaultTrainColor = "#3366B2",
-                defaultCvColor = "#46B233",
                 mainTitle = .("ROC Analysis Comparison"),
                 kfoldLabel = .("K-Fold Cross-Validation (AUC = {auc})")
             )
+        },
+
+        .mlpActivate = function(x, name) {
+            if (name == "sigmoid") {
+                return(1 / (1 + exp(-pmin(pmax(x, -50), 50))))
+            }
+            if (name == "tanh") {
+                return(tanh(x))
+            }
+            if (name == "softmax") {
+                if (ncol(x) == 1) {
+                    return(1 / (1 + exp(-pmin(pmax(x, -50), 50))))
+                }
+                max_x <- apply(x, 1, max)
+                exps <- exp(x - max_x)
+                return(exps / rowSums(exps))
+            }
+            x[x < 0] <- 0
+            x
+        },
+
+        .mlpBackpropActivation = function(da, a, z, name) {
+            if (name == "sigmoid") {
+                return(da * a * (1 - a))
+            }
+            if (name == "tanh") {
+                return(da * (1 - a^2))
+            }
+            if (name == "softmax") {
+                # Full vector-Jacobian product for softmax: dL/dz = a * (dL/da - rowSums(dL/da * a))
+                dot_da <- matrix(rowSums(da * a), nrow = nrow(da), ncol = ncol(da))
+                return(a * (da - dot_da))
+            }
+            res <- z
+            res[z > 0] <- 1
+            res[z <= 0] <- 0
+            da * res
+        },
+
+        .mlpComputeGradients = function(X, y, W, b, activations, decay) {
+            N <- nrow(X)
+            L <- length(W)
+            C_out <- if (is.matrix(y)) ncol(y) else 1
+
+            A <- vector("list", L + 1)
+            Z <- vector("list", L)
+            A[[1]] <- X
+            for (l in seq_len(L)) {
+                Z[[l]] <- A[[l]] %*% W[[l]] + matrix(1, nrow = N, ncol = 1) %*% b[[l]]
+                A[[l + 1]] <- private$.mlpActivate(Z[[l]], activations[l])
+            }
+
+            p_out <- pmin(pmax(A[[L + 1]], 1e-15), 1 - 1e-15)
+            bce_loss <- if (C_out > 1) {
+                mean(-rowSums(y * log(p_out)))
+            } else {
+                mean(-(y * log(p_out) + (1 - y) * log(1 - p_out)))
+            }
+            reg_loss <- if (decay > 0) {
+                (decay / (2 * N)) * sum(vapply(W, function(w) sum(w^2), numeric(1)))
+            } else {
+                0
+            }
+
+            dW <- vector("list", L)
+            db <- vector("list", L)
+            dZ <- vector("list", L)
+
+            dZ[[L]] <- A[[L + 1]] - y
+            dW[[L]] <- (t(A[[L]]) %*% dZ[[L]]) / N
+            db_vec <- colMeans(dZ[[L]], na.rm = TRUE)
+            dim(db_vec) <- c(1, length(db_vec))
+            db[[L]] <- db_vec
+
+            if (L > 1) {
+                for (l in (L - 1):1) {
+                    da <- dZ[[l + 1]] %*% t(W[[l + 1]])
+                    dZ[[l]] <- private$.mlpBackpropActivation(da, A[[l + 1]], Z[[l]], activations[l])
+                    dW[[l]] <- (t(A[[l]]) %*% dZ[[l]]) / N
+                    db_vec <- colMeans(dZ[[l]], na.rm = TRUE)
+                    dim(db_vec) <- c(1, length(db_vec))
+                    db[[l]] <- db_vec
+                }
+            }
+
+            if (decay > 0) {
+                for (l in seq_len(L)) {
+                    dW[[l]] <- dW[[l]] + (decay / N) * W[[l]]
+                }
+            }
+
+            list(loss = bce_loss + reg_loss, dW = dW, db = db)
         },
 
         .fit_mlp = function(X, y, hidden_sizes, hidden_activation, out_activation, decay, maxit, rang, lr = 0.01) {
@@ -1237,48 +1378,6 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 b[[l]] <- matrix(0, nrow = 1, ncol = n_out)
             }
             
-            sigmoid <- function(x) 1 / (1 + exp(-pmin(pmax(x, -50), 50)))
-            tanh_act <- function(x) tanh(x)
-            relu <- function(x) { x[x < 0] <- 0; return(x) }
-            softmax <- function(x) {
-                if (ncol(x) == 1) {
-                    return(1 / (1 + exp(-pmin(pmax(x, -50), 50))))
-                }
-                max_x <- apply(x, 1, max)
-                exps <- exp(x - max_x)
-                return(exps / rowSums(exps))
-            }
-            
-            act_fun <- function(x, name) {
-                if (name == "sigmoid") return(sigmoid(x))
-                if (name == "tanh") return(tanh_act(x))
-                if (name == "relu") return(relu(x))
-                if (name == "softmax") return(softmax(x))
-                if (name == "identity") return(sigmoid(x))
-                return(relu(x))
-            }
-            
-            act_deriv <- function(a, z, name) {
-                if (name == "sigmoid") return(a * (1 - a))
-                if (name == "tanh") return(1 - a^2)
-                if (name == "relu") {
-                    res <- z
-                    res[z > 0] <- 1
-                    res[z <= 0] <- 0
-                    return(res)
-                }
-                if (name == "softmax") {
-                    return(a * (1 - a))
-                }
-                if (name == "identity") {
-                    return(a * (1 - a))
-                }
-                res <- z
-                res[z > 0] <- 1
-                res[z <= 0] <- 0
-                return(res)
-            }
-            
             beta1 <- 0.9
             beta2 <- 0.999
             eps <- 1e-8
@@ -1292,63 +1391,18 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             
             for (epoch in 1:maxit) {
                 if (epoch %% 50 == 0) private$.checkpoint()
-                A <- list()
-                Z <- list()
-                
-                A[[1]] <- X
-                for (l in 1:L) {
-                    Z[[l]] <- A[[l]] %*% W[[l]] + matrix(1, nrow = N, ncol = 1) %*% b[[l]]
-                    A[[l+1]] <- act_fun(Z[[l]], activations[l])
-                }
-                
-                p_out <- A[[L+1]]
-                p_out <- pmin(pmax(p_out, 1e-15), 1 - 1e-15)
-                
-                if (C_out > 1) {
-                    bce_loss <- mean(-rowSums(y * log(p_out)))
-                } else {
-                    bce_loss <- mean(- (y * log(p_out) + (1 - y) * log(1 - p_out)))
-                }
-                reg_loss <- 0
-                if (decay > 0) {
-                    reg_loss <- (decay / (2 * N)) * sum(sapply(W, function(w) sum(w^2)))
-                }
-                loss_history[epoch] <- bce_loss + reg_loss
-                
-                dW <- list()
-                db <- list()
-                dZ <- list()
-                
-                dZ[[L]] <- A[[L+1]] - y
-                dW[[L]] <- (t(A[[L]]) %*% dZ[[L]]) / N
-                db[[L]] <- colMeans(dZ[[L]], na.rm = TRUE)
-                dim(db[[L]]) <- c(1, length(db[[L]]))
-                
-                if (L > 1) {
-                    for (l in (L-1):1) {
-                        da <- dZ[[l+1]] %*% t(W[[l+1]])
-                        dZ[[l]] <- da * act_deriv(A[[l+1]], Z[[l]], activations[l])
-                        dW[[l]] <- (t(A[[l]]) %*% dZ[[l]]) / N
-                        db[[l]] <- colMeans(dZ[[l]], na.rm = TRUE)
-                        dim(db[[l]]) <- c(1, length(db[[l]]))
-                    }
-                }
-                
-                if (decay > 0) {
-                    for (l in 1:L) {
-                        dW[[l]] <- dW[[l]] + (decay / N) * W[[l]]
-                    }
-                }
+                grad <- private$.mlpComputeGradients(X, y, W, b, activations, decay)
+                loss_history[epoch] <- grad$loss
                 
                 for (l in 1:L) {
-                    mW[[l]] <- beta1 * mW[[l]] + (1 - beta1) * dW[[l]]
-                    vW[[l]] <- beta2 * vW[[l]] + (1 - beta2) * (dW[[l]]^2)
+                    mW[[l]] <- beta1 * mW[[l]] + (1 - beta1) * grad$dW[[l]]
+                    vW[[l]] <- beta2 * vW[[l]] + (1 - beta2) * (grad$dW[[l]]^2)
                     mW_hat <- mW[[l]] / (1 - beta1^epoch)
                     vW_hat <- vW[[l]] / (1 - beta2^epoch)
                     W[[l]] <- W[[l]] - lr * mW_hat / (sqrt(vW_hat) + eps)
                     
-                    mb[[l]] <- beta1 * mb[[l]] + (1 - beta1) * db[[l]]
-                    vb[[l]] <- beta2 * vb[[l]] + (1 - beta2) * (db[[l]]^2)
+                    mb[[l]] <- beta1 * mb[[l]] + (1 - beta1) * grad$db[[l]]
+                    vb[[l]] <- beta2 * vb[[l]] + (1 - beta2) * (grad$db[[l]]^2)
                     mb_hat <- mb[[l]] / (1 - beta1^epoch)
                     vb_hat <- vb[[l]] / (1 - beta2^epoch)
                     b[[l]] <- b[[l]] - lr * mb_hat / (sqrt(vb_hat) + eps)
@@ -1375,31 +1429,10 @@ mMLPClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             b <- model$b
             activations <- model$activations
             
-            sigmoid <- function(x) 1 / (1 + exp(-pmin(pmax(x, -50), 50)))
-            tanh_act <- function(x) tanh(x)
-            relu <- function(x) { x[x < 0] <- 0; return(x) }
-            softmax <- function(x) {
-                if (ncol(x) == 1) {
-                    return(1 / (1 + exp(-pmin(pmax(x, -50), 50))))
-                }
-                max_x <- apply(x, 1, max)
-                exps <- exp(x - max_x)
-                return(exps / rowSums(exps))
-            }
-            
-            act_fun <- function(x, name) {
-                if (name == "sigmoid") return(sigmoid(x))
-                if (name == "tanh") return(tanh_act(x))
-                if (name == "relu") return(relu(x))
-                if (name == "softmax") return(softmax(x))
-                if (name == "identity") return(sigmoid(x))
-                return(relu(x))
-            }
-            
             A <- X
             for (l in 1:L) {
                 Z <- A %*% W[[l]] + matrix(1, nrow = N, ncol = 1) %*% b[[l]]
-                A <- act_fun(Z, activations[l])
+                A <- private$.mlpActivate(Z, activations[l])
             }
             return(A)
         }

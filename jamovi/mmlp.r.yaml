@@ -200,6 +200,7 @@ items:
           - partition
           - val_split
           - cv_folds
+          - seed
       columns:
           - name: row_id
             title: Row
@@ -234,6 +235,7 @@ items:
           - partition
           - val_split
           - cv_folds
+          - seed
           - risk_cut_low
           - risk_cut_high
       columns:
@@ -366,7 +368,7 @@ items:
           - seed
 
     - name: predProb
-      title: Predicted Probability
+      title: Predicted Class Probability
       type: Output
       clearWith:
           - dep

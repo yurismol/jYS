@@ -102,26 +102,28 @@ mROCClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
           ci_upper <- as.numeric(rci[3])
 
           # Best point (cutoff, Se, Sp)
-          bss    <- ifelse(self$options$theBest %in% c("bestY","bssY"), "youden", "closest.topleft")
-          coords <- tryCatch(
-            pROC::coords(roc, "best", best.method=bss,
-                         ret=c("threshold","sensitivity","specificity")),
-            error=function(e) NULL)
+          cutoff <- NA_real_; se <- NA_real_; sp <- NA_real_
+          if (self$options$theBest != "none") {
+            bss    <- ifelse(self$options$theBest %in% c("bestY","bssY"), "youden", "closest.topleft")
+            coords <- tryCatch(
+              pROC::coords(roc, "best", best.method=bss,
+                           ret=c("threshold","sensitivity","specificity")),
+              error=function(e) NULL)
 
-          cutoff <- NA; se <- NA; sp <- NA
-          if (!is.null(coords)) {
-            if (is.data.frame(coords)) {
-              cutoff <- as.numeric(coords[1, "threshold"])
-              se     <- as.numeric(coords[1, "sensitivity"])
-              sp     <- as.numeric(coords[1, "specificity"])
-            } else if (is.matrix(coords)) {
-              cutoff <- as.numeric(coords[1, "threshold"])
-              se     <- as.numeric(coords[1, "sensitivity"])
-              sp     <- as.numeric(coords[1, "specificity"])
-            } else {
-              cutoff <- as.numeric(coords["threshold"])
-              se     <- as.numeric(coords["sensitivity"])
-              sp     <- as.numeric(coords["specificity"])
+            if (!is.null(coords)) {
+              if (is.data.frame(coords)) {
+                cutoff <- as.numeric(coords[1, "threshold"])
+                se     <- as.numeric(coords[1, "sensitivity"])
+                sp     <- as.numeric(coords[1, "specificity"])
+              } else if (is.matrix(coords)) {
+                cutoff <- as.numeric(coords[1, "threshold"])
+                se     <- as.numeric(coords[1, "sensitivity"])
+                sp     <- as.numeric(coords[1, "specificity"])
+              } else {
+                cutoff <- as.numeric(coords["threshold"])
+                se     <- as.numeric(coords["sensitivity"])
+                sp     <- as.numeric(coords["specificity"])
+              }
             }
           }
 
@@ -267,7 +269,7 @@ mROCClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
               dir_str <- ifelse(self$options$direction, paste(", ", l1, roc$direction, l2, sep=""), "")
 
               tr_str <- ""
-              tc_str <- "black"
+              is_sig <- FALSE
               if (dL != "none") {
                   if (dL == "w05") {
                       null_auc <- ifelse(self$options$perc, 50, 0.5)
@@ -283,7 +285,7 @@ mROCClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                           pval <- 2 * stats::pnorm(-abs(z))
                           pv <- gsub(" ", "0", private$.formatElement(pval))
                           tr_str <- if (self$options$mAst) paste(" ", private$.asterisk(pval)) else paste(", p", ifelse(pval > 0.001, "=", ""), pv, sep="")
-                          if (pval < 0.05 && !self$options$BW) tc_str <- "red"
+                          if (pval < 0.05 && !self$options$BW) is_sig <- TRUE
                       }
                   } else if (add && !is.null(oROC)) {
                       rt <- tryCatch(
@@ -293,7 +295,7 @@ mROCClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                       if (!is.null(rt) && !is.na(rt$p.value)) {
                           pv <- gsub(" ", "0", private$.formatElement(rt$p.value))
                           tr_str <- if (self$options$mAst) paste(" ", private$.asterisk(rt$p.value)) else paste(", p", ifelse(rt$p.value > 0.001, "=", ""), pv, sep="")
-                          if (rt$p.value < 0.05 && !self$options$BW) tc_str <- "red"
+                          if (rt$p.value < 0.05 && !self$options$BW) is_sig <- TRUE
                       }
                   }
                   if (dL != "wcontr" || is.null(oROC)) oROC <- roc
@@ -342,7 +344,7 @@ mROCClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                   best      = best,
                   dir       = dir_str,
                   tr        = tr_str,
-                  tc        = tc_str,
+                  is_sig    = is_sig,
                   rci       = as.numeric(rci[1:3]),
                   label     = sp$label,
                   color_idx = sp$color_idx,
@@ -371,11 +373,28 @@ mROCClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
               style_n <- max(1L, state$style_n)
               perc    <- isTRUE(state$perc)
 
-              cols <- jmvcore::colorPalette(n=style_n, theme$palette, type="fill")
+              fg_col <- if (!is.null(theme) && !is.null(theme$color) && length(theme$color) >= 1L) theme$color[1] else "#333333"
+              bg_col <- if (!is.null(theme) && !is.null(theme$fill) && length(theme$fill) >= 1L) theme$fill[1] else "#FFFFFF"
+              pal_theme <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
+
+              old_par <- par(
+                  bg = bg_col,
+                  fg = fg_col,
+                  col = fg_col,
+                  col.axis = fg_col,
+                  col.lab = fg_col,
+                  col.main = fg_col
+              )
+              on.exit(par(old_par), add = TRUE)
+
+              cols <- jmvcore::colorPalette(n=style_n, pal_theme, type="fill")
               if (self$options$palBrewer != "none") {
                   cols <- RColorBrewer::brewer.pal(n=max(3L, style_n), name=self$options$palBrewer)[1:style_n]
               }
-              if (self$options$BW && self$options$dotline) cols <- rep(1, style_n)
+              if (self$options$BW && self$options$dotline) cols <- rep(fg_col, style_n)
+
+              grid_col <- grDevices::adjustcolor(fg_col, alpha.f=0.25)
+              id_col   <- grDevices::adjustcolor(fg_col, alpha.f=0.55)
 
               fmt <- ifelse(perc, '%#.1f%%', '%#.3f')
               add <- FALSE
@@ -402,6 +421,8 @@ mROCClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                       legacy.axes=self$options$legacy,
                       xlab=ifelse(perc, ifelse(self$options$legacy, .("100 - Specificity (%)"), .("Specificity (%)")), ifelse(self$options$legacy, .("1 - Specificity"), .("Specificity"))),
                       ylab=ifelse(perc, .("Sensitivity (%)"), .("Sensitivity")),
+                      identity.col=id_col,
+                      grid.col=grid_col,
                       ci=has_ci,
                       ci.col=col_i,
                       ci.type=c("bars", "shape", "no")[2],
@@ -414,7 +435,9 @@ mROCClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                   AUC <- do.call(rbind, lapply(state$curves, function(x) x$rci))
                   DIR <- vapply(state$curves, function(x) x$dir, character(1))
                   TR  <- vapply(state$curves, function(x) x$tr, character(1))
-                  TC  <- vapply(state$curves, function(x) x$tc, character(1))
+                  is_sig_vec <- vapply(state$curves, function(x) isTRUE(x$is_sig), logical(1))
+                  sig_col <- jmvcore::colorPalette(n=2L, pal=pal_theme, type="fill")[2]
+                  TC  <- ifelse(is_sig_vec, sig_col, fg_col)
                   lbls <- vapply(state$curves, function(x) x$label, character(1))
                   curve_cols <- vapply(state$curves, function(x) cols[x$color_idx], cols[1])
                   curve_ltys <- if (self$options$dotline) vapply(state$curves, function(x) as.integer(x$lty_idx), integer(1)) else 1
@@ -433,7 +456,8 @@ mROCClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                   legend(
                       title=tit, "bottomright",
                       cex=1.2, lwd=self$options$lwd, col=curve_cols,
-                      bg=ifelse(self$options$polygon || self$options$legBox, "white", "transparent"),
+                      bg=ifelse(self$options$polygon || self$options$legBox, bg_col, "transparent"),
+                      box.col=fg_col,
                       box.lwd=ifelse(self$options$polygon || self$options$legBox, 1, 0),
                       lty=curve_ltys,
                       text.col=TC,

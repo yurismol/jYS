@@ -379,6 +379,7 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "val_split",
                     "cv_folds",
                     "cv_repeats",
+                    "seed",
                     "group",
                     "selgroup"),
                 columns=list(
@@ -521,6 +522,7 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "val_split",
                     "cv_folds",
                     "cv_repeats",
+                    "seed",
                     "group",
                     "selgroup",
                     "show_roc_cut",
@@ -598,6 +600,7 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "val_split",
                     "cv_folds",
                     "cv_repeats",
+                    "seed",
                     "group",
                     "selgroup",
                     "risk_cut_low",
@@ -644,6 +647,7 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "val_split",
                     "cv_folds",
                     "cv_repeats",
+                    "seed",
                     "group",
                     "selgroup"),
                 columns=list(
@@ -691,7 +695,7 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$add(jmvcore::Output$new(
                 options=options,
                 name="predProb",
-                title="Predicted Probability",
+                title="Predicted Probability (P(pos) / Max Class)",
                 clearWith=list(
                     "dep",
                     "refLevel",

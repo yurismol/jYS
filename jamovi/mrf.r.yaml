@@ -397,7 +397,7 @@ items:
           - seed
 
     - name: predProb
-      title: Predicted Probability
+      title: Predicted Class Probability
       type: Output
       clearWith:
           - dep

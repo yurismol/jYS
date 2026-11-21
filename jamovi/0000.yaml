@@ -19,7 +19,8 @@ description: >-
   Single Nucleotide Polymorphism (SNP) association and Hardy-Weinberg
   equilibrium analysis, Decision Curve Analysis (DCA) with model calibration,
   Stability Analysis according to ICH Q1E guideline with ANCOVA poolability
-  testing and shelf life estimation, and Baseline Characteristics (Table 1) with
+  testing and shelf life estimation, Repeated Measures MANOVA without sphericity
+  assumption, Profile Analysis, and Baseline Characteristics (Table 1) with
   automated distribution audit and statistical testing.
 datasets:
   - name: Correlation clustering

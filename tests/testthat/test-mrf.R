@@ -289,3 +289,86 @@ test_that("mRF infoTable stores typed integer and numeric columns in one row", {
     expect_identical(res_kf$infoTable$getColumn("valAcc")$type, "number")
 })
 
+test_that("mRF drops unused dependent levels and guards 1-case strata across partitions", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    if (!exists(".renderClassifierRocPlot", mode = "function")) {
+        r_roc <- list.files(c("R", "../../R", "../R"), pattern = "^classifier_roc\\.R$", full.names = TRUE)
+        if (length(r_roc) > 0) source(r_roc[1])
+    }
+    r_files <- list.files(c("R", "../../R", "../R"), pattern = "^mrf\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+    mRF_fn <- mRF
+
+    set.seed(101)
+    n <- 60
+    x1 <- c(rnorm(n / 2, -2, 0.5), rnorm(n / 2, 2, 0.5))
+    x2 <- rnorm(n)
+    # Level "B" sits in the middle of levels c("A", "B", "C") but all "B" rows have NA in x1
+    df_unused <- data.frame(
+        y = factor(c(rep("A", n / 2), rep("C", n / 2), rep("B", 5)), levels = c("A", "B", "C")),
+        x1 = c(x1, rep(NA_real_, 5)),
+        x2 = c(x2, rnorm(5))
+    )
+
+    for (part in c("oob", "holdout", "kfold")) {
+        res <- mRF_fn(
+            data = df_unused, dep = "y", covs = c("x1", "x2"), factors = NULL,
+            partition = part, val_split = 25, cv_folds = 3, ntree = 30,
+            show_matrix = TRUE, show_misclassified = TRUE, show_risk_strat = TRUE,
+            show_roc = TRUE, show_roc_table = TRUE, seed = 42
+        )
+        expect_s3_class(res, "mRFResults")
+        cm <- res$matrixTable$asDF
+        expect_equal(nrow(cm), 4L)
+        expect_false(any(cm$actual == "B" | cm$predicted == "B"))
+        expect_equal(nrow(res$riskTable$asDF), 4L)
+        expect_true("binary" %in% names(res$rocPlot$state))
+        info <- res$infoTable$asDF
+        if (part == "oob") expect_gt(info$oobAcc[1], 80)
+        if (part == "holdout") expect_gt(info$valAcc[1], 80)
+        if (part == "kfold") expect_gt(info$cvAcc[1], 80)
+    }
+
+    # Rare class with exactly 1 complete observation under holdout and kfold
+    df_singleton <- data.frame(
+        y = factor(c(rep("A", 20), rep("C", 20), "Rare"), levels = c("A", "C", "Rare")),
+        x1 = c(rnorm(20, -1), rnorm(20, 1), 0),
+        x2 = rnorm(41)
+    )
+    for (part in c("holdout", "kfold")) {
+        res_s <- mRF_fn(
+            data = df_singleton, dep = "y", covs = c("x1", "x2"), factors = NULL,
+            partition = part, val_split = 20, cv_folds = 3, ntree = 20,
+            show_matrix = TRUE, show_roc = TRUE, show_roc_table = TRUE, seed = 42
+        )
+        expect_s3_class(res_s, "mRFResults")
+        expect_equal(nrow(res_s$matrixTable$asDF), 9L)
+    }
+})
+
+test_that("mRF Step 4: predProb uses distinct Predicted Class Probability (Max-Class) title and description", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    if (!exists(".renderClassifierRocPlot", mode = "function")) {
+        r_roc <- list.files(c("R", "../../R", "../R"), pattern = "^classifier_roc\\.R$", full.names = TRUE)
+        if (length(r_roc) > 0) source(r_roc[1])
+    }
+    r_files <- list.files(c("R", "../../R", "../R"), pattern = "^mrf\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    set.seed(42)
+    df <- data.frame(
+        y = factor(c(rep("A", 20), rep("B", 20)), levels = c("A", "B")),
+        x1 = c(rnorm(20, -1), rnorm(20, 1)),
+        x2 = rnorm(40)
+    )
+    opts <- mRFOptions$new(dep = "y", covs = c("x1", "x2"), factors = NULL, ntree = 20, seed = 42)
+    opt_pp <- opts$option("predProb"); opt_pp$value <- list(value = TRUE)
+    an <- mRFClass$new(options = opts, data = df)
+    an$run()
+    res <- an$results
+    expect_true(res$predProb$isFilled())
+    pp_priv <- res$predProb$.__enclos_env__$private
+    expect_identical(pp_priv$.titles, "Predicted Class Probability")
+    expect_match(pp_priv$.descriptions, "Max-Class")
+})
+

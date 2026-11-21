@@ -484,7 +484,7 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             names(colors) <- model_names
 
             fg_col <- if (!is.null(theme) && !is.null(theme$color) && length(theme$color) >= 1) theme$color[1] else "#333333"
-            all_colors <- c("Treat All" = "#7F8C8D", "Treat None" = fg_col, colors)
+            all_colors <- c("Treat All" = ggplot2::alpha(fg_col, 0.65), "Treat None" = fg_col, colors)
             names(all_colors)[1] <- .("Treat All")
             names(all_colors)[2] <- .("Treat None")
 
@@ -597,8 +597,10 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             pal <- self$options$palBrewer
             use_manual <- (!is.null(pal) && pal != "none") || is.null(ggtheme)
 
+            fg_col <- if (!is.null(theme) && !is.null(theme$color) && length(theme$color) >= 1) theme$color[1] else "#333333"
+
             p <- ggplot2::ggplot(plot_points, ggplot2::aes(x=Pred, y=Obs, color=Model)) +
-                ggplot2::geom_abline(intercept=0, slope=1, linetype="dashed", color="#7F8C8D", linewidth=0.8) +
+                ggplot2::geom_abline(intercept=0, slope=1, linetype="dashed", color=ggplot2::alpha(fg_col, 0.65), linewidth=0.8) +
                 ggplot2::geom_errorbar(ggplot2::aes(ymin=ObsLow, ymax=ObsHigh), width=0.02, alpha=0.6) +
                 ggplot2::geom_point(size=2.5) +
                 ggplot2::geom_line(alpha=0.8) +

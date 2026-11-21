@@ -138,14 +138,33 @@ items:
           - group
           - selgroup
           - classVar
+          - npc
           - kMeansK
+          - seed
+      columns:
+          - name: cluster
+            title: Cluster
+            type: text
+
+    - name: kmeansAriTable
+      title: K-Means Clustering Agreement (Adjusted Rand Index)
+      type: Table
+      visible: (kmeansTable)
+      clearWith:
+          - vars
+          - group
+          - selgroup
+          - classVar
+          - npc
+          - kMeansK
+          - seed
       columns:
           - name: metric
-            title: Metric / Cluster
+            title: Metric
             type: text
           - name: value
-            title: Value / Match count
-            type: text
+            title: Value
+            type: number
 
     - name: regTable
       title: Regression Model Performance (K-fold Cross-Validation)

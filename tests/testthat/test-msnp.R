@@ -429,3 +429,95 @@ test_that("mSNP Direction 4.3: all ggplots respect ggtheme and dark theme withou
         expect_false(any(grepl(bad_pat, msgs, ignore.case = TRUE)), info = paste(sp$fn, paste(msgs, collapse = " | ")))
     }
 })
+
+test_that("mSNP UI panel groups nPerm, nPermMDR, mdrSeed, and prsOutput with matching enable conditions", {
+    u_paths <- list.files(c("jamovi", "jYS/jamovi", "../../jamovi", "../jamovi"), pattern = "^msnp\\.u\\.yaml$", full.names = TRUE)
+    expect_true(length(u_paths) >= 1)
+    if (requireNamespace("yaml", quietly = TRUE)) {
+        uy <- yaml::read_yaml(u_paths[1])
+        find_node <- function(nodes, target_name = NULL, target_label = NULL) {
+            for (nd in nodes) {
+                if (!is.list(nd)) next
+                if ((!is.null(target_name) && identical(nd$name, target_name)) ||
+                    (!is.null(target_label) && identical(nd$label, target_label))) {
+                    return(nd)
+                }
+                if (!is.null(nd$children)) {
+                    res <- find_node(nd$children, target_name, target_label)
+                    if (!is.null(res)) return(res)
+                }
+            }
+            NULL
+        }
+        hw_perm <- find_node(uy$children, target_name = "hwPerm")
+        expect_false(is.null(hw_perm))
+        n_perm <- find_node(hw_perm$children, target_name = "nPerm")
+        expect_false(is.null(n_perm))
+        expect_identical(n_perm$enable, "(hwTests && hwPerm)")
+        expect_identical(n_perm$format, "number")
+
+        mdr_en <- find_node(uy$children, target_name = "mdrEnable")
+        expect_false(is.null(mdr_en))
+        mdr_seed <- find_node(mdr_en$children, target_name = "mdrSeed")
+        expect_false(is.null(mdr_seed))
+        expect_identical(mdr_seed$enable, "(mdrEnable)")
+        expect_identical(mdr_seed$format, "number")
+
+        mdr_perm <- find_node(mdr_en$children, target_name = "mdrPermTest")
+        expect_false(is.null(mdr_perm))
+        n_perm_mdr <- find_node(mdr_perm$children, target_name = "nPermMDR")
+        expect_false(is.null(n_perm_mdr))
+        expect_identical(n_perm_mdr$enable, "(mdrEnable && mdrPermTest)")
+        expect_identical(n_perm_mdr$format, "number")
+
+        save_box <- find_node(uy$children, target_label = "Save")
+        expect_false(is.null(save_box))
+        expect_identical(save_box$type, "CollapseBox")
+        prs_out <- find_node(save_box$children, target_name = "prsOutput")
+        expect_false(is.null(prs_out))
+        expect_identical(prs_out$type, "Output")
+        expect_identical(prs_out$enable, "(outcome)")
+    }
+})
+
+test_that("mSNP Step 4: ternaryPlot renders cleanly under dark theme without hardcoded colors in state", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R", "jYS/R"), pattern = "^msnp\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    set.seed(42)
+    df_t <- data.frame(
+        rs1 = factor(c(rep("AA", 35), rep("AG", 8), rep("GG", 37), rep("AA", 20), rep("AG", 40), rep("GG", 20))),
+        rs2 = factor(c(rep("CC", 25), rep("CG", 30), rep("GG", 25), rep("CC", 30), rep("CG", 30), rep("GG", 20))),
+        grp = factor(c(rep("Ctrl", 80), rep("Case", 80)))
+    )
+    gg_def <- suppressWarnings(jmvcore:::getGGTheme("default", 1, "spss"))
+    dark_theme <- list(color = c("#FFFFFF", "#79A6EA"), fill = c("#1E1E1E", "#A6C4F1"), palette = "spss", bw = FALSE)
+
+    # Single-group with hwTests & MAF, Single-group without hwTests, and Multi-group
+    specs <- list(
+        mSNPOptions$new(vars = c("rs1", "rs2"), hwTests = TRUE, ternaryPlot = TRUE, ternaryShowMAF = TRUE),
+        mSNPOptions$new(vars = c("rs1", "rs2"), hwTests = FALSE, ternaryPlot = TRUE, ternaryShowMAF = FALSE),
+        mSNPOptions$new(vars = c("rs1", "rs2"), group = "grp", hwTests = TRUE, ternaryPlot = TRUE, ternaryShowMAF = TRUE)
+    )
+    for (opt in specs) {
+        an <- mSNPClass$new(options = opt, data = df_t)
+        an$run()
+        st <- an$results$hweGroup$ternaryPlot$state
+        expect_null(st$col_vec)
+        expect_true(is.logical(st$is_sig))
+        expect_true(is.integer(st$group_idx))
+
+        priv <- an$.__enclos_env__$private
+        tmp_png <- tempfile(fileext = ".png")
+        grDevices::png(tmp_png, width = 600, height = 500)
+        ok <- tryCatch(
+            priv$.plotTernary(an$results$hweGroup$ternaryPlot, gg_def, dark_theme),
+            finally = {
+                if (grDevices::dev.cur() > 1L) grDevices::dev.off()
+                unlink(tmp_png)
+            }
+        )
+        expect_true(isTRUE(ok))
+    }
+})

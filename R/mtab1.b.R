@@ -5,6 +5,53 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
     "mTAB1Class",
     inherit = mTAB1Base,
     private = list(
+        .with_seed = function(seed, fn) {
+            old_seed <- if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) {
+                get(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+            } else {
+                NULL
+            }
+            on.exit({
+                if (!is.null(old_seed)) {
+                    assign(".Random.seed", old_seed, envir = .GlobalEnv)
+                } else if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) {
+                    rm(".Random.seed", envir = .GlobalEnv)
+                }
+            }, add = TRUE)
+            set.seed(seed)
+            fn()
+        },
+
+        .getDecSymbol = function() {
+            opt_dec <- tryCatch(self$options$decSymbol, error = function(e) NULL)
+            if (is.null(opt_dec)) {
+                opt_dec <- tryCatch(self$options$get("decSymbol"), error = function(e) NULL)
+            }
+            if (identical(opt_dec, ",") || identical(opt_dec, "comma")) return(",")
+            if (identical(opt_dec, ".") || identical(opt_dec, "period")) return(".")
+            if (identical(getOption("OutDec"), ",")) "," else "."
+        },
+
+        .ensurePostHocColumns = function() {
+            ph <- self$results$postHoc
+            if (!("stat_name" %in% names(ph$columns))) {
+                stat_pos <- which(names(ph$columns) == "stat")
+                idx <- if (length(stat_pos) == 1L) stat_pos else NA_integer_
+                ph$addColumn(name = "stat_name", index = idx, title = .("Stat"), type = "text")
+            }
+        },
+
+        .isCatVar = function(vec, has_data = TRUE) {
+            if (is.factor(vec) || is.character(vec)) return(TRUE)
+            if (has_data && is.numeric(vec)) {
+                v_valid <- stats::na.omit(vec)
+                if (length(v_valid) > 0 && length(unique(v_valid)) <= 2 && all(v_valid %in% c(0, 1))) {
+                    return(TRUE)
+                }
+            }
+            FALSE
+        },
+
         .setNotice = function(name, type, content) {
             if (name %in% names(self$results)) {
                 n_obj <- self$results$get(name)
@@ -66,44 +113,8 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 }
             }
 
-            # Determine whether df column is applicable
-            has_df_tests <- FALSE
-            if (has_group_init && self$options$showStat) {
-                if (length(grp_levels) >= 3) {
-                    has_df_tests <- TRUE
-                } else if (length(grp_levels) == 2) {
-                    if (self$options$method == "param" || self$options$catTest == "chisq") {
-                        has_df_tests <- TRUE
-                    } else if (has_data && !is.null(self$options$vars) && length(self$options$vars) > 0) {
-                        for (v_chk in self$options$vars) {
-                            if (v_chk %in% names(self$data)) {
-                                vec_chk <- self$data[[v_chk]]
-                                v_valid_chk <- na.omit(vec_chk)
-                                is_cat_chk <- is.factor(vec_chk) || is.character(vec_chk) || (is.numeric(vec_chk) && length(v_valid_chk) > 0 && length(unique(v_valid_chk)) <= 2 && all(v_valid_chk %in% c(0, 1)))
-                                if (!is_cat_chk) {
-                                    if (self$options$method != "nonparam") {
-                                        v_valid <- na.omit(as.numeric(vec_chk))
-                                        if (length(v_valid) >= 3) {
-                                            sw_chk <- tryCatch(shapiro.test(if (length(v_valid) > 5000) sample(v_valid, 5000) else v_valid), error = function(e) list(p.value = 0))
-                                            if (!is.na(sw_chk$p.value) && sw_chk$p.value >= self$options$normAlpha) {
-                                                has_df_tests <- TRUE
-                                                break
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    if (self$options$catTest != "fisher") {
-                                        has_df_tests <- TRUE
-                                        break
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        has_df_tests <- TRUE
-                    }
-                }
-            }
+            # Determine whether df column is applicable (final visibility is refined in .finalizeTab1Notes)
+            has_df_tests <- has_group_init && isTRUE(self$options$showStat)
 
             private$.syncTab1Columns(
                 tab1 = tab1,
@@ -150,10 +161,6 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 self$results$plots$clear()
             }
 
-            # Hide legacy postHocNotice item if present before module rebuild
-            if ("postHocNotice" %in% names(self$results)) {
-                tryCatch(self$results$get("postHocNotice")$setVisible(FALSE), error = function(e) {})
-            }
             private$.hideNotice(".oneGroup")
 
             # Post-Hoc visibility: hide table and show Notice if group has < 3 levels
@@ -186,7 +193,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 
             # Pre-populate Table 1 rows in .init()
             tab1$deleteRows()
-            if (has_data && !is.null(self$options$vars) && length(self$options$vars) > 0) {
+            if (!is.null(self$data) && !is.null(self$options$vars) && length(self$options$vars) > 0) {
                 header_lbl <- switch(self$options$statFormatCat, n_pct = .("n (%)"), pct_n = .("% (n)"), n = .("n"), pct = .("%"))
                 cont_lbl <- if (self$options$method == "param") {
                     .("Mean ± SD")
@@ -205,9 +212,8 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 for (v in self$options$vars) {
                     if (!v %in% names(self$data)) next
                     vec <- self$data[[v]]
-                    v_valid <- na.omit(vec)
-                    is_cat <- is.factor(vec) || is.character(vec) || (is.numeric(vec) && length(v_valid) > 0 && length(unique(v_valid)) <= 2 && all(v_valid %in% c(0, 1)))
-                    has_na <- any(is.na(vec))
+                    is_cat <- private$.isCatVar(vec, has_data = has_data)
+                    has_na <- if (has_data) any(is.na(vec)) else FALSE
                     show_na <- (self$options$missing == "always") || (self$options$missing == "ifany" && has_na)
 
                     if (!is_cat) {
@@ -216,8 +222,10 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                             tab1$addRow(rowKey = paste0("var_", v, "_na"), values = list(var = v, level = .("Missing")))
                         }
                     } else {
-                        f_v <- droplevels(as.factor(vec))
+                        f_raw <- as.factor(vec)
+                        f_v <- if (has_data) droplevels(f_raw) else f_raw
                         cat_lvls <- levels(f_v)
+                        cat_lvls <- cat_lvls[!is.na(cat_lvls)]
                         tab1$addRow(rowKey = paste0("var_", v), values = list(var = v, level = header_lbl))
                         for (lvl in cat_lvls) {
                             tab1$addRow(rowKey = paste0("var_", v, "_lvl_", lvl), values = list(var = v, level = as.character(lvl)))
@@ -231,17 +239,12 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 
             # Pre-populate Distribution & Normality Audit rows in .init()
             self$results$normAudit$deleteRows()
-            if (isTRUE(self$options$showNormAudit) && has_data && !is.null(self$options$vars) && length(self$options$vars) > 0) {
-                grp_levels_audit <- if (!is.null(group_name) && group_name != "" && group_name %in% names(self$data)) {
-                    levels(droplevels(as.factor(self$data[[group_name]])))
-                } else {
-                    character(0)
-                }
+            if (isTRUE(self$options$showNormAudit) && !is.null(self$data) && !is.null(self$options$vars) && length(self$options$vars) > 0) {
+                grp_levels_audit <- if (has_group_init) grp_levels else character(0)
                 for (v in self$options$vars) {
                     if (!v %in% names(self$data)) next
                     vec <- self$data[[v]]
-                    v_valid <- na.omit(vec)
-                    is_cat <- is.factor(vec) || is.character(vec) || (is.numeric(vec) && length(v_valid) > 0 && length(unique(v_valid)) <= 2 && all(v_valid %in% c(0, 1)))
+                    is_cat <- private$.isCatVar(vec, has_data = has_data)
                     if (!is_cat) {
                         self$results$normAudit$addRow(rowKey = paste0("na_", v, "_tot"), values = list(var = v, grp = .("Overall")))
                         if (length(grp_levels_audit) >= 2) {
@@ -254,13 +257,10 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             }
 
             # Pre-populate Post-Hoc rows in .init()
+            private$.ensurePostHocColumns()
             self$results$postHoc$deleteRows()
-            if (isTRUE(self$options$showPostHoc) && has_data && !is.null(self$options$vars) && length(self$options$vars) > 0) {
-                grp_levels_ph <- if (!is.null(group_name) && group_name != "" && group_name %in% names(self$data)) {
-                    levels(droplevels(as.factor(self$data[[group_name]])))
-                } else {
-                    character(0)
-                }
+            if (isTRUE(self$options$showPostHoc) && !is.null(self$data) && !is.null(self$options$vars) && length(self$options$vars) > 0) {
+                grp_levels_ph <- if (has_group_init) grp_levels else character(0)
                 if (length(grp_levels_ph) >= 3) {
                     pairs <- combn(grp_levels_ph, 2, simplify = FALSE)
                     for (v in self$options$vars) {
@@ -316,8 +316,9 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             if (n <= 5000) {
                 tryCatch(stats::shapiro.test(x), error = function(e) list(statistic = NA_real_, p.value = NA_real_))
             } else {
-                set.seed(42)
-                tryCatch(stats::shapiro.test(sample(x, 5000)), error = function(e) list(statistic = NA_real_, p.value = NA_real_))
+                private$.with_seed(42, function() {
+                    tryCatch(stats::shapiro.test(sample(x, 5000)), error = function(e) list(statistic = NA_real_, p.value = NA_real_))
+                })
             }
         },
 
@@ -336,28 +337,38 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         .calcCatSmd = function(col1, col2) {
             s1 <- sum(col1)
             s2 <- sum(col2)
-            if (s1 == 0 || s2 == 0) return(NA_real_)
-            p1 <- col1 / s1
-            p2 <- col2 / s2
+            if (s1 == 0 || s2 == 0) return(list(value = NA_real_, sep = FALSE))
+            p1 <- as.numeric(col1 / s1)
+            p2 <- as.numeric(col2 / s2)
+            keep <- (col1 + col2) > 0
+            p1 <- p1[keep]
+            p2 <- p2[keep]
             k <- length(p1)
-            if (k < 2) return(NA_real_)
+            if (k < 2) {
+                if (k == 1 && all(abs(p1 - p2) <= 1e-12)) return(list(value = 0, sep = FALSE))
+                return(list(value = NA_real_, sep = FALSE))
+            }
             if (k == 2) {
                 p1_val <- p1[2]
                 p2_val <- p2[2]
+                if (abs(p1_val - p2_val) <= 1e-12) return(list(value = 0, sep = FALSE))
                 denom <- sqrt((p1_val * (1 - p1_val) + p2_val * (1 - p2_val)) / 2)
-                return(if (denom > 0) abs(p1_val - p2_val) / denom else 0)
+                if (is.na(denom) || denom <= 0) return(list(value = NA_real_, sep = TRUE))
+                return(list(value = abs(p1_val - p2_val) / denom, sep = FALSE))
             }
             # Austin (2009) / Yang & Dalton (2012)
             p1_sub <- p1[1:(k - 1)]
             p2_sub <- p2[1:(k - 1)]
             diff_p <- p1_sub - p2_sub
+            if (all(abs(diff_p) <= 1e-12)) return(list(value = 0, sep = FALSE))
             cov1 <- diag(p1_sub, nrow = k - 1, ncol = k - 1) - outer(p1_sub, p1_sub)
             cov2 <- diag(p2_sub, nrow = k - 1, ncol = k - 1) - outer(p2_sub, p2_sub)
             S <- 0.5 * (cov1 + cov2)
-            S_inv <- tryCatch(solve(S), error = function(e) tryCatch(MASS::ginv(S), error = function(e2) NULL))
-            if (is.null(S_inv)) return(NA_real_)
+            S_inv <- tryCatch(solve(S), error = function(e) NULL)
+            if (is.null(S_inv)) return(list(value = NA_real_, sep = TRUE))
             d2 <- as.numeric(t(diff_p) %*% S_inv %*% diff_p)
-            if (!is.na(d2) && d2 >= 0) sqrt(d2) else 0
+            if (is.na(d2) || d2 < 0) return(list(value = NA_real_, sep = FALSE))
+            list(value = sqrt(d2), sep = FALSE)
         },
 
         .setupGroupContext = function(data) {
@@ -409,8 +420,25 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             )
         },
 
-        .formatContSummary = function(mean_v, sd_v, med_v, q1_v, q3_v, ci_l, ci_h, norm_flag, dec_sym) {
-            f <- function(x) private$.formatTab1Num(x, dec_sym)
+        .getContDigits = function(x) {
+            if (is.null(x) || length(x) == 0) return(2L)
+            iqr_v <- tryCatch(stats::IQR(x, na.rm = TRUE), error = function(e) NA_real_)
+            sd_v <- if (length(x) > 1) tryCatch(stats::sd(x, na.rm = TRUE), error = function(e) NA_real_) else NA_real_
+            max_abs <- max(abs(x), na.rm = TRUE)
+            spread_v <- if (is.finite(iqr_v) && iqr_v > 0) iqr_v else if (is.finite(sd_v) && sd_v > 0) sd_v else 0
+            scale_ref <- if (is.finite(spread_v) && spread_v > 1e-12 * max(1, max_abs)) {
+                spread_v
+            } else {
+                nz <- abs(x[x != 0])
+                if (length(nz) > 0) stats::median(nz) else 1
+            }
+            if (!is.finite(scale_ref) || scale_ref <= 0) return(2L)
+            digits <- as.integer(-floor(log10(scale_ref)) + 1L)
+            max(2L, min(6L, digits))
+        },
+
+        .formatContSummary = function(mean_v, sd_v, med_v, q1_v, q3_v, ci_l, ci_h, norm_flag, dec_sym, digits = 2L) {
+            f <- function(x) private$.formatTab1Num(x, dec_sym, digits = digits)
             fmt_choice <- self$options$statFormatCont
             if (self$options$method == "auto") {
                 if (fmt_choice == "mean_sd") {
@@ -520,7 +548,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             list(test_name = test_name, stat_val = stat_val, df_val = df_val, pval = pval, smd_val = smd_val, has_any_df = has_any_df)
         },
 
-        .runContPostHoc = function(v, df_sub, grp_levels, is_normal, dec_sym) {
+        .runContPostHoc = function(v, df_sub, grp_levels, is_normal) {
             pairs <- utils::combn(grp_levels, 2, simplify = FALSE)
             k_grp <- length(grp_levels)
             ph_raw_p <- numeric(0)
@@ -546,12 +574,12 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 t_val <- diff_val / se; q_stat <- sqrt(2) * t_val
                                 p_ph <- 2 * stats::pt(t_val, df = df_gh, lower.tail = FALSE)
                                 p_adj <- stats::ptukey(q_stat, nmeans = k_grp, df = df_gh, lower.tail = FALSE)
-                                st_ph <- paste0("t = ", private$.formatTab1Num(t_val, dec_sym))
+                                st_name <- "t"; st_val <- as.numeric(t_val)
                             } else {
-                                p_ph <- NA_real_; p_adj <- NA_real_; st_ph <- ""
+                                p_ph <- NA_real_; p_adj <- NA_real_; st_name <- ""; st_val <- NA_real_
                             }
                         } else {
-                            p_ph <- NA_real_; p_adj <- NA_real_; st_ph <- ""
+                            p_ph <- NA_real_; p_adj <- NA_real_; st_name <- ""; st_val <- NA_real_
                         }
                         nm_ph <- .("Games-Howell")
                         fn_ph <- .("Games-Howell adjustment across k groups (unequal variances).")
@@ -572,12 +600,12 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 q_stat <- sqrt(2) * abs(z)
                                 p_ph <- 2 * stats::pnorm(abs(z), lower.tail = FALSE)
                                 p_adj <- stats::ptukey(q_stat, nmeans = k_grp, df = Inf, lower.tail = FALSE)
-                                st_ph <- paste0("W = ", private$.formatTab1Num(q_stat, dec_sym))
+                                st_name <- "W"; st_val <- as.numeric(q_stat)
                             } else {
-                                p_ph <- NA_real_; p_adj <- NA_real_; st_ph <- ""
+                                p_ph <- NA_real_; p_adj <- NA_real_; st_name <- ""; st_val <- NA_real_
                             }
                         } else {
-                            p_ph <- NA_real_; p_adj <- NA_real_; st_ph <- ""
+                            p_ph <- NA_real_; p_adj <- NA_real_; st_name <- ""; st_val <- NA_real_
                         }
                         nm_ph <- .("Dwass-Steel-Critchlow-Fligner")
                         fn_ph <- .("Dwass-Steel-Critchlow-Fligner (DSCF) Studentized range adjustment across k groups.")
@@ -601,12 +629,12 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 t_val <- diff_val / se; q_stat <- sqrt(2) * t_val
                                 p_ph <- 2 * stats::pt(t_val, df = df_err, lower.tail = FALSE)
                                 p_adj <- stats::ptukey(q_stat, nmeans = k_grp, df = df_err, lower.tail = FALSE)
-                                st_ph <- paste0("q = ", private$.formatTab1Num(q_stat, dec_sym))
+                                st_name <- "q"; st_val <- as.numeric(q_stat)
                             } else {
-                                p_ph <- NA_real_; p_adj <- NA_real_; st_ph <- ""
+                                p_ph <- NA_real_; p_adj <- NA_real_; st_name <- ""; st_val <- NA_real_
                             }
                         } else {
-                            p_ph <- NA_real_; p_adj <- NA_real_; st_ph <- ""
+                            p_ph <- NA_real_; p_adj <- NA_real_; st_name <- ""; st_val <- NA_real_
                         }
                         nm_ph <- .("Tukey HSD")
                         fn_ph <- .("Tukey HSD adjustment across k groups.")
@@ -625,12 +653,12 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                             if (isTRUE(se_var > 0)) {
                                 z_dunn <- abs(r1_mean - r2_mean) / sqrt(se_var)
                                 p_ph <- 2 * stats::pnorm(z_dunn, lower.tail = FALSE)
-                                st_ph <- paste0("z = ", private$.formatTab1Num(z_dunn, dec_sym))
+                                st_name <- "z"; st_val <- as.numeric(z_dunn)
                             } else {
-                                p_ph <- NA_real_; st_ph <- ""
+                                p_ph <- NA_real_; st_name <- ""; st_val <- NA_real_
                             }
                         } else {
-                            p_ph <- NA_real_; st_ph <- ""
+                            p_ph <- NA_real_; st_name <- ""; st_val <- NA_real_
                         }
                         nm_ph <- .("Dunn's test")
                         fn_ph <- .("Dunn's test with Holm correction across pairwise comparisons.")
@@ -641,12 +669,14 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     if (is_normal) {
                         ph_t <- tryCatch(stats::t.test(y ~ g, data = sub_d, var.equal = FALSE), error = function(e) NULL)
                         p_ph <- if (!is.null(ph_t)) ph_t$p.value else NA_real_
-                        st_ph <- if (!is.null(ph_t)) paste0("t = ", private$.formatTab1Num(ph_t$statistic, dec_sym)) else ""
+                        st_name <- if (!is.null(ph_t)) "t" else ""
+                        st_val <- if (!is.null(ph_t)) as.numeric(ph_t$statistic) else NA_real_
                         nm_ph <- .("Welch's t-test")
                     } else {
                         ph_t <- tryCatch(stats::wilcox.test(y ~ g, data = sub_d, exact = FALSE), error = function(e) NULL)
                         p_ph <- if (!is.null(ph_t)) ph_t$p.value else NA_real_
-                        st_ph <- if (!is.null(ph_t)) paste0("W = ", private$.formatTab1Num(ph_t$statistic, dec_sym)) else ""
+                        st_name <- if (!is.null(ph_t)) "W" else ""
+                        st_val <- if (!is.null(ph_t)) as.numeric(ph_t$statistic) else NA_real_
                         nm_ph <- .("Mann-Whitney U")
                     }
                     ph_raw_p <- c(ph_raw_p, p_ph)
@@ -654,7 +684,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 
                 ph_items[[length(ph_items) + 1]] <- list(
                     comp = jmvcore::format(.("{group1} vs {group2}"), group1 = pr[1], group2 = pr[2]),
-                    stat = st_ph, p_raw = p_ph, test = nm_ph, footnote = fn_ph
+                    stat_name = st_name, stat = st_val, p_raw = p_ph, test = nm_ph, footnote = fn_ph
                 )
             }
 
@@ -670,7 +700,8 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 item <- ph_items[[k]]
                 ph_key <- paste0("ph_", v, "_", k)
                 private$.setOrAddRow(self$results$postHoc, ph_key, list(
-                    var = v, comp = item$comp, stat = item$stat, p_raw = item$p_raw, p_adj = final_adj_p[k], test = item$test
+                    var = v, comp = item$comp, stat_name = item$stat_name, stat = item$stat,
+                    p_raw = item$p_raw, p_adj = final_adj_p[k], test = item$test
                 ))
                 if (!is.null(item$footnote) && nzchar(item$footnote)) {
                     cell_t <- tryCatch(self$results$postHoc$getCell(rowKey = ph_key, col = "test"), error = function(e) NULL)
@@ -681,7 +712,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 private$.addSigSymbol(self$results$postHoc, ph_key, "p_raw", item$p_raw)
                 private$.addSigSymbol(self$results$postHoc, ph_key, "p_adj", final_adj_p[k])
                 pr <- pairs[[k]]
-                ph_pairs_info[[k]] <- list(i = which(grp_levels == pr[1]), j = which(grp_levels == pr[2]), p_adj = final_adj_p[k])
+                ph_pairs_info[[k]] <- list(i = which(grp_levels == pr[1]), j = which(grp_levels == pr[2]), grp1 = pr[1], grp2 = pr[2], p_adj = final_adj_p[k])
             }
 
             list(pairs_info = ph_pairs_info, used = used)
@@ -690,12 +721,23 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         .populateNormAuditRows = function(v, vec_valid, vec_num, group_col, grp_levels, has_group,
                                           sw_tot, m_tot, s_tot, med_tot, iqr_tot) {
             n_total <- length(vec_valid)
+            is_auto <- identical(self$options$method, "auto")
+            fmt_dec <- function(p) {
+                is_n <- is.na(p) || p >= self$options$normAlpha
+                if (is_auto) {
+                    if (is_n) .("Normal (Parametric)") else .("Non-normal (Non-parametric)")
+                } else {
+                    if (is_n) .("Normal") else .("Non-normal")
+                }
+            }
             dec_tot <- if (n_total == 0) {
                 .("Insufficient data")
-            } else if (is.na(sw_tot$p.value) || sw_tot$p.value >= self$options$normAlpha) {
-                .("Normal (Parametric)")
+            } else if (has_group) {
+                ""
+            } else if (n_total < 3) {
+                .("Too few observations (n < 3)")
             } else {
-                .("Non-normal (Non-parametric)")
+                fmt_dec(sw_tot$p.value)
             }
             private$.setOrAddRow(self$results$normAudit, paste0("na_", v, "_tot"), list(
                 var = v, grp = .("Overall"), n = n_total, mean = m_tot, sd = s_tot,
@@ -707,16 +749,13 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 decision = dec_tot
             ))
 
+            small_groups <- character(0)
             if (n_total > 0 && has_group) {
                 for (g in grp_levels) {
                     v_g <- stats::na.omit(vec_num[group_col == g])
                     if (length(v_g) >= 3) {
                         sw_g <- private$.runShapiroTest(v_g)
-                        dec_g <- if (is.na(sw_g$p.value) || sw_g$p.value >= self$options$normAlpha) {
-                            .("Normal (Parametric)")
-                        } else {
-                            .("Non-normal (Non-parametric)")
-                        }
+                        dec_g <- fmt_dec(sw_g$p.value)
                         private$.setOrAddRow(self$results$normAudit, paste0("na_", v, "_", g), list(
                             var = v, grp = as.character(g), n = length(v_g), mean = mean(v_g), sd = stats::sd(v_g),
                             median = stats::median(v_g), iqr = stats::IQR(v_g),
@@ -725,9 +764,12 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                             sw_p = if (!is.na(sw_g$p.value)) sw_g$p.value else NA_real_,
                             decision = dec_g
                         ))
+                    } else {
+                        small_groups <- c(small_groups, jmvcore::format("{var} ({grp}: n = {n})", var = v, grp = g, n = length(v_g)))
                     }
                 }
             }
+            small_groups
         },
 
         .processContinuousVar = function(v, vec, group_col, grp_levels, has_group, dec_sym, has_df_col) {
@@ -786,8 +828,10 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 .("Median [Q1; Q3]")
             }
 
+            cont_digits <- if (n_total > 0) private$.getContDigits(vec_valid) else 2L
+
             total_str <- if (n_total > 0) {
-                private$.formatContSummary(m_tot, s_tot, med_tot, q1_tot, q3_tot, ci_l_tot, ci_h_tot, is_normal, dec_sym)
+                private$.formatContSummary(m_tot, s_tot, med_tot, q1_tot, q3_tot, ci_l_tot, ci_h_tot, is_normal, dec_sym, digits = cont_digits)
             } else {
                 "–"
             }
@@ -802,7 +846,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         se_g <- if (length(v_g) > 1) s_g / sqrt(length(v_g)) else 0
                         ci_l_g <- m_g - stats::qt(0.975, df = max(1, length(v_g) - 1)) * se_g
                         ci_h_g <- m_g + stats::qt(0.975, df = max(1, length(v_g) - 1)) * se_g
-                        grp_vals[[paste0("grp_", i)]] <- private$.formatContSummary(m_g, s_g, med_g, q1_g, q3_g, ci_l_g, ci_h_g, is_normal, dec_sym)
+                        grp_vals[[paste0("grp_", i)]] <- private$.formatContSummary(m_g, s_g, med_g, q1_g, q3_g, ci_l_g, ci_h_g, is_normal, dec_sym, digits = cont_digits)
                     } else {
                         grp_vals[[paste0("grp_", i)]] <- "–"
                     }
@@ -851,13 +895,14 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 private$.setOrAddRow(self$results$tab1, paste0("var_", v, "_na"), na_row_data)
             }
 
+            norm_audit_small_groups <- character(0)
             if (self$options$showNormAudit) {
-                private$.populateNormAuditRows(v, vec_valid, vec_num, group_col, grp_levels, has_group, sw_tot, m_tot, s_tot, med_tot, iqr_tot)
+                norm_audit_small_groups <- private$.populateNormAuditRows(v, vec_valid, vec_num, group_col, grp_levels, has_group, sw_tot, m_tot, s_tot, med_tot, iqr_tot)
             }
 
             ph_res <- list(pairs_info = list(), used = list(gh = FALSE, dscf = FALSE, tukey = FALSE, dunn = FALSE))
             if (n_total > 0 && self$options$showPostHoc && has_group && length(grp_levels) >= 3) {
-                ph_res <- private$.runContPostHoc(v, df_sub, grp_levels, is_normal, dec_sym)
+                ph_res <- private$.runContPostHoc(v, df_sub, grp_levels, is_normal)
             }
 
             list(
@@ -865,13 +910,14 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 has_any_df = test_res$has_any_df,
                 has_norm = n_total > 0 && is_normal,
                 has_nonnorm = n_total > 0 && !is_normal,
+                norm_audit_small_groups = norm_audit_small_groups,
                 ph_used = ph_res$used,
                 plot_stat = list(pval = test_res$pval, test_name = test_res$test_name, is_normal = is_normal, post_hoc = ph_res$pairs_info, is_cat = FALSE)
             )
         },
 
         .testCategoricalVar = function(f_vec, group_col) {
-            test_name <- ""; stat_val <- NA_real_; df_val <- NA_integer_; pval <- NA_real_; smd_val <- NA_real_; has_any_df <- FALSE
+            test_name <- ""; stat_val <- NA_real_; df_val <- NA_integer_; pval <- NA_real_; smd_val <- NA_real_; smd_sep <- FALSE; has_any_df <- FALSE
             ord_mode <- "none"
             valid_mask <- !is.na(f_vec) & !is.na(group_col)
             f_sub <- droplevels(f_vec[valid_mask])
@@ -880,16 +926,17 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             grp_ord <- is.ordered(g_sub)
             tab <- table(f_sub, g_sub)
             if (nrow(tab) < 2 || ncol(tab) < 2) {
-                return(list(test_name = test_name, stat_val = stat_val, df_val = df_val, pval = pval, smd_val = smd_val, has_any_df = has_any_df, ord_mode = ord_mode))
+                return(list(test_name = test_name, stat_val = stat_val, df_val = df_val, pval = pval, smd_val = smd_val, smd_sep = smd_sep, has_any_df = has_any_df, ord_mode = ord_mode))
             }
 
             run_fisher_fallback <- function(allow_chisq = FALSE) {
                 ft <- tryCatch(stats::fisher.test(tab, workspace = 2e7), error = function(e) NULL)
                 is_mc <- FALSE
                 if (is.null(ft)) {
-                    set.seed(42)
                     err_fn <- if (allow_chisq) function(e) stats::chisq.test(tab, correct = (nrow(tab) == 2 && ncol(tab) == 2)) else function(e) NULL
-                    ft <- tryCatch(stats::fisher.test(tab, simulate.p.value = TRUE, B = 10000), error = err_fn)
+                    ft <- private$.with_seed(42, function() {
+                        tryCatch(stats::fisher.test(tab, simulate.p.value = TRUE, B = 10000), error = err_fn)
+                    })
                     is_mc <- TRUE
                 }
                 if (is.null(ft)) return(NULL)
@@ -971,18 +1018,27 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             }
 
             if (ncol(tab) == 2) {
-                smd_val <- private$.calcCatSmd(tab[, 1], tab[, 2])
+                smd_res <- private$.calcCatSmd(tab[, 1], tab[, 2])
+                smd_val <- smd_res$value
+                smd_sep <- isTRUE(smd_res$sep)
             } else if (ncol(tab) >= 3) {
                 all_pairs <- utils::combn(ncol(tab), 2, simplify = FALSE)
-                pair_smds <- vapply(all_pairs, function(pr) private$.calcCatSmd(tab[, pr[1]], tab[, pr[2]]), numeric(1))
-                pair_smds <- pair_smds[!is.na(pair_smds)]
-                if (length(pair_smds) > 0) smd_val <- max(pair_smds)
+                pair_res <- lapply(all_pairs, function(pr) private$.calcCatSmd(tab[, pr[1]], tab[, pr[2]]))
+                pair_seps <- vapply(pair_res, function(r) isTRUE(r$sep), logical(1))
+                if (any(pair_seps)) {
+                    smd_val <- NA_real_
+                    smd_sep <- TRUE
+                } else {
+                    pair_smds <- vapply(pair_res, function(r) r$value, numeric(1))
+                    pair_smds <- pair_smds[!is.na(pair_smds)]
+                    if (length(pair_smds) > 0) smd_val <- max(pair_smds)
+                }
             }
 
-            list(test_name = test_name, stat_val = stat_val, df_val = df_val, pval = pval, smd_val = smd_val, has_any_df = has_any_df, ord_mode = ord_mode)
+            list(test_name = test_name, stat_val = stat_val, df_val = df_val, pval = pval, smd_val = smd_val, smd_sep = smd_sep, has_any_df = has_any_df, ord_mode = ord_mode)
         },
 
-        .runCatPostHoc = function(v, f_vec, group_col, grp_levels, dec_sym) {
+        .runCatPostHoc = function(v, f_vec, group_col, grp_levels) {
             pairs <- utils::combn(grp_levels, 2, simplify = FALSE)
             ph_raw_p <- numeric(0)
             ph_items <- list()
@@ -992,17 +1048,19 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 sub_mask <- group_col %in% pr & !is.na(f_vec)
                 tab_pr <- table(droplevels(f_vec[sub_mask]), factor(group_col[sub_mask], levels = pr))
                 if (nrow(tab_pr) < 2 || ncol(tab_pr) < 2) {
-                    p_ph <- NA_real_; st_ph <- ""; nm_ph <- ""
+                    p_ph <- NA_real_; st_name <- ""; st_val <- NA_real_; nm_ph <- ""
                 } else {
                     ft_pr <- tryCatch(stats::fisher.test(tab_pr, workspace = 2e7), error = function(e) NULL)
                     is_mc_pr <- FALSE
                     if (is.null(ft_pr)) {
-                        set.seed(42)
-                        ft_pr <- tryCatch(stats::fisher.test(tab_pr, simulate.p.value = TRUE, B = 10000), error = function(e) stats::chisq.test(tab_pr))
+                        ft_pr <- private$.with_seed(42, function() {
+                            tryCatch(stats::fisher.test(tab_pr, simulate.p.value = TRUE, B = 10000), error = function(e) stats::chisq.test(tab_pr))
+                        })
                         is_mc_pr <- TRUE
                     }
                     p_ph <- if (!is.null(ft_pr)) ft_pr$p.value else NA_real_
-                    st_ph <- if (!is.null(ft_pr$statistic)) paste0("χ² = ", private$.formatTab1Num(as.numeric(ft_pr$statistic), dec_sym)) else ""
+                    st_name <- if (!is.null(ft_pr$statistic)) "χ²" else ""
+                    st_val <- if (!is.null(ft_pr$statistic)) as.numeric(ft_pr$statistic) else NA_real_
                     nm_ph <- if (inherits(ft_pr, "htest") && grepl("Fisher", ft_pr$method)) {
                         if (is_mc_pr) .("Fisher's exact test (Monte Carlo)") else .("Fisher's exact test")
                     } else {
@@ -1018,7 +1076,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 ph_raw_p <- c(ph_raw_p, p_ph)
                 ph_items[[length(ph_items) + 1]] <- list(
                     comp = jmvcore::format(.("{group1} vs {group2}"), group1 = pr[1], group2 = pr[2]),
-                    stat = st_ph, p_raw = p_ph, test = nm_ph, footnote = fn_ph_cat
+                    stat_name = st_name, stat = st_val, p_raw = p_ph, test = nm_ph, footnote = fn_ph_cat
                 )
             }
 
@@ -1030,7 +1088,8 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 item <- ph_items[[k]]
                 ph_key <- paste0("ph_", v, "_", k)
                 private$.setOrAddRow(self$results$postHoc, ph_key, list(
-                    var = v, comp = item$comp, stat = item$stat, p_raw = item$p_raw, p_adj = ph_adj_p[k], test = item$test
+                    var = v, comp = item$comp, stat_name = item$stat_name, stat = item$stat,
+                    p_raw = item$p_raw, p_adj = ph_adj_p[k], test = item$test
                 ))
                 if (!is.null(item$footnote) && nzchar(item$footnote)) {
                     cell_t <- tryCatch(self$results$postHoc$getCell(rowKey = ph_key, col = "test"), error = function(e) NULL)
@@ -1041,7 +1100,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 private$.addSigSymbol(self$results$postHoc, ph_key, "p_raw", item$p_raw)
                 private$.addSigSymbol(self$results$postHoc, ph_key, "p_adj", ph_adj_p[k])
                 pr <- pairs[[k]]
-                ph_pairs_info[[k]] <- list(i = which(grp_levels == pr[1]), j = which(grp_levels == pr[2]), p_adj = ph_adj_p[k])
+                ph_pairs_info[[k]] <- list(i = which(grp_levels == pr[1]), j = which(grp_levels == pr[2]), grp1 = pr[1], grp2 = pr[2], p_adj = ph_adj_p[k])
             }
 
             list(pairs_info = ph_pairs_info, used_cat = used_cat)
@@ -1055,7 +1114,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             test_res <- if (has_group) {
                 private$.testCategoricalVar(f_vec, group_col)
             } else {
-                list(test_name = "", stat_val = NA_real_, df_val = NA_integer_, pval = NA_real_, smd_val = NA_real_, has_any_df = FALSE, ord_mode = "none")
+                list(test_name = "", stat_val = NA_real_, df_val = NA_integer_, pval = NA_real_, smd_val = NA_real_, smd_sep = FALSE, has_any_df = FALSE, ord_mode = "none")
             }
 
             header_label <- switch(self$options$statFormatCat, n_pct = .("n (%)"), pct_n = .("% (n)"), n = .("n"), pct = .("%"))
@@ -1078,6 +1137,13 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             private$.setOrAddRow(self$results$tab1, cur_key, head_row_data)
             if (has_group && self$options$showPval && !is.na(test_res$pval)) {
                 private$.addSigSymbol(self$results$tab1, cur_key, "p", test_res$pval)
+            }
+            if (has_group && self$options$showSmd && isTRUE(test_res$smd_sep)) {
+                smd_sep_note <- .("SMD is undefined due to complete separation (zero within-group variance).")
+                cell_s <- tryCatch(self$results$tab1$getCell(rowKey = cur_key, col = "smd"), error = function(e) NULL)
+                if (is.null(cell_s) || !(smd_sep_note %in% cell_s$footnotes)) {
+                    self$results$tab1$addFootnote(rowKey = cur_key, col = "smd", note = smd_sep_note)
+                }
             }
 
             for (lvl in cat_levels) {
@@ -1119,7 +1185,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             ph_pairs_info <- list()
             used_cat <- FALSE
             if (self$options$showPostHoc && has_group && length(grp_levels) >= 3) {
-                ph_res <- private$.runCatPostHoc(v, f_vec, group_col, grp_levels, dec_sym)
+                ph_res <- private$.runCatPostHoc(v, f_vec, group_col, grp_levels)
                 ph_pairs_info <- ph_res$pairs_info
                 used_cat <- ph_res$used_cat
             }
@@ -1134,7 +1200,8 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 
         .finalizeTab1Notes = function(has_cont_vars, has_cat_vars, has_norm_cont, has_nonnorm_cont,
                                      has_group, n_grp_na, grp_levels, p_raw_vector, p_row_keys,
-                                     ph_flags, has_df_col, has_any_df, ord_vars = NULL) {
+                                     ph_flags, has_df_col, has_any_df, ord_vars = NULL,
+                                     norm_audit_small_groups = character(0)) {
             if (self$options$padjust != "none" && length(p_raw_vector) > 0) {
                 p_adj_vector <- stats::p.adjust(p_raw_vector, method = self$options$padjust)
                 for (k in seq_along(p_row_keys)) {
@@ -1244,10 +1311,15 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 self$results$postHoc$setNote("method_note", NULL)
             }
 
-            if (has_group && self$options$flag && (self$options$showPval || self$options$padjust != "none")) {
+            has_ph_rows <- isTRUE(self$results$postHoc$visible) && self$results$postHoc$rowCount > 0
+            if (has_group && self$options$flag && (self$options$showPval || self$options$padjust != "none" || has_ph_rows)) {
                 sign_note <- "* p < .05, ** p < .01, *** p < .001"
-                self$results$tab1$setNote("flag_note", sign_note)
-                if (self$results$postHoc$visible && self$results$postHoc$rowCount > 0) {
+                if (self$options$showPval || self$options$padjust != "none") {
+                    self$results$tab1$setNote("flag_note", sign_note)
+                } else {
+                    self$results$tab1$setNote("flag_note", NULL)
+                }
+                if (has_ph_rows) {
                     self$results$postHoc$setNote("flag_note", sign_note)
                 } else {
                     self$results$postHoc$setNote("flag_note", NULL)
@@ -1255,6 +1327,21 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             } else {
                 self$results$tab1$setNote("flag_note", NULL)
                 self$results$postHoc$setNote("flag_note", NULL)
+            }
+
+            if (has_group && has_norm_cont && identical(self$options$varEqual, "levene")) {
+                self$results$tab1$setNote("levene_note", .("Homogeneity of variance was assessed with Levene's test (α = .05); Student's t / One-way ANOVA is used when p ≥ .05 and Welch's test when p < .05."))
+            } else {
+                self$results$tab1$setNote("levene_note", NULL)
+            }
+
+            if (isTRUE(self$options$showNormAudit) && length(norm_audit_small_groups) > 0) {
+                self$results$normAudit$setNote("small_groups_note", jmvcore::format(
+                    .("Groups with n < 3 were omitted from Shapiro-Wilk normality testing: {groups}."),
+                    groups = paste(norm_audit_small_groups, collapse = "; ")
+                ))
+            } else {
+                self$results$normAudit$setNote("small_groups_note", NULL)
             }
 
             ord_notes <- character(0)
@@ -1321,14 +1408,83 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             }
         },
 
+        .reconcileInitTables = function(data, vars, ctx) {
+            tab1 <- self$results$tab1
+            normAudit <- self$results$normAudit
+            postHoc <- self$results$postHoc
+
+            exp_tab1 <- character(0)
+            exp_na <- character(0)
+            exp_ph <- character(0)
+
+            do_na <- isTRUE(self$options$showNormAudit)
+            do_ph <- isTRUE(self$options$showPostHoc) && ctx$has_group && length(ctx$grp_levels) >= 3
+            n_pairs <- if (do_ph) choose(length(ctx$grp_levels), 2) else 0L
+
+            for (v in vars) {
+                if (!v %in% names(data)) next
+                vec <- data[[v]]
+                is_cat <- private$.isCatVar(vec, has_data = TRUE)
+                if (!is_cat) {
+                    vec_num <- as.numeric(vec)
+                    exp_tab1 <- c(exp_tab1, paste0("var_", v))
+                    if ((self$options$missing == "always") || (self$options$missing == "ifany" && any(is.na(vec_num)))) {
+                        exp_tab1 <- c(exp_tab1, paste0("var_", v, "_na"))
+                    }
+                    if (do_na) {
+                        exp_na <- c(exp_na, paste0("na_", v, "_tot"))
+                        if (sum(!is.na(vec_num)) > 0 && ctx$has_group) {
+                            for (g in ctx$grp_levels) {
+                                if (sum(!is.na(vec_num[ctx$group_col == g])) >= 3) {
+                                    exp_na <- c(exp_na, paste0("na_", v, "_", g))
+                                }
+                            }
+                        }
+                    }
+                    if (do_ph && sum(!is.na(vec_num)) > 0) {
+                        exp_ph <- c(exp_ph, paste0("ph_", v, "_", seq_len(n_pairs)))
+                    }
+                } else {
+                    f_vec <- droplevels(as.factor(vec))
+                    cat_lvls <- levels(f_vec)
+                    exp_tab1 <- c(exp_tab1, paste0("var_", v))
+                    if (length(cat_lvls) > 0) {
+                        exp_tab1 <- c(exp_tab1, paste0("var_", v, "_lvl_", cat_lvls))
+                    }
+                    if ((self$options$missing == "always") || (self$options$missing == "ifany" && any(is.na(f_vec)))) {
+                        exp_tab1 <- c(exp_tab1, paste0("var_", v, "_na"))
+                    }
+                    if (do_ph) {
+                        exp_ph <- c(exp_ph, paste0("ph_", v, "_", seq_len(n_pairs)))
+                    }
+                }
+            }
+
+            cur_tab1 <- as.character(unlist(tab1$rowKeys))
+            if (!identical(cur_tab1, exp_tab1)) {
+                tab1$deleteRows()
+            }
+            if (do_na) {
+                cur_na <- as.character(unlist(normAudit$rowKeys))
+                if (!identical(cur_na, exp_na)) {
+                    normAudit$deleteRows()
+                }
+            } else {
+                normAudit$deleteRows()
+            }
+            if (do_ph) {
+                cur_ph <- as.character(unlist(postHoc$rowKeys))
+                if (!identical(cur_ph, exp_ph)) {
+                    postHoc$deleteRows()
+                }
+            }
+        },
+
         .run = function() {
             vars <- self$options$vars
             if (is.null(vars) || length(vars) == 0) return()
 
             self$results$instructions$setVisible(FALSE)
-            if ("postHocNotice" %in% names(self$results)) {
-                tryCatch(self$results$get("postHocNotice")$setVisible(FALSE), error = function(e) {})
-            }
             if (is.null(self$data) || nrow(self$data) == 0) return()
 
             data <- self$data
@@ -1347,8 +1503,10 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 tab1 = tab1, group_name = ctx$group_name, grp_levels = ctx$grp_levels,
                 has_group = ctx$has_group, grp_counts = grp_counts_run, has_df_tests = self$options$showStat
             )
+            private$.ensurePostHocColumns()
+            private$.reconcileInitTables(data, vars, ctx)
 
-            dec_sym <- if (identical(getOption("OutDec"), ",")) "," else "."
+            dec_sym <- private$.getDecSymbol()
             has_df_col <- !is.null(tryCatch(tab1$getColumn("df"), error = function(e) NULL))
 
             p_raw_vector <- numeric(0)
@@ -1358,20 +1516,23 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             has_norm_cont <- FALSE
             has_nonnorm_cont <- FALSE
             has_any_df <- FALSE
+            norm_audit_small_groups <- character(0)
             ph_flags <- list(gh = FALSE, dscf = FALSE, tukey = FALSE, dunn = FALSE, cat = FALSE)
             ord_vars <- list(nominal = character(0), trend = character(0), kw = character(0), fallback = character(0))
             plot_stats_map <- list()
 
             for (v in vars) {
                 vec <- data[[v]]
-                v_valid_cat <- stats::na.omit(vec)
-                is_cat <- is.factor(vec) || is.character(vec) || (is.numeric(vec) && length(v_valid_cat) > 0 && length(unique(v_valid_cat)) <= 2 && all(v_valid_cat %in% c(0, 1)))
+                is_cat <- private$.isCatVar(vec, has_data = TRUE)
 
                 if (!is_cat) {
                     has_cont_vars <- TRUE
                     res <- private$.processContinuousVar(v, vec, ctx$group_col, ctx$grp_levels, ctx$has_group, dec_sym, has_df_col)
                     if (res$has_norm) has_norm_cont <- TRUE
                     if (res$has_nonnorm) has_nonnorm_cont <- TRUE
+                    if (length(res$norm_audit_small_groups) > 0) {
+                        norm_audit_small_groups <- c(norm_audit_small_groups, res$norm_audit_small_groups)
+                    }
                     if (res$ph_used$gh) ph_flags$gh <- TRUE
                     if (res$ph_used$dscf) ph_flags$dscf <- TRUE
                     if (res$ph_used$tukey) ph_flags$tukey <- TRUE
@@ -1400,7 +1561,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 has_group = ctx$has_group, n_grp_na = ctx$n_grp_na, grp_levels = ctx$grp_levels,
                 p_raw_vector = p_raw_vector, p_row_keys = p_row_keys,
                 ph_flags = ph_flags, has_df_col = has_df_col, has_any_df = has_any_df,
-                ord_vars = ord_vars
+                ord_vars = ord_vars, norm_audit_small_groups = norm_audit_small_groups
             )
 
             private$plot_stats_map <- plot_stats_map
@@ -1455,7 +1616,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         },
 
         .addSignifBrackets = function(p, stat_info, k_grp, y_base, tick_h, step_h, base_offset,
-                                      y_min_plot, top_margin, dec_sym, pct_scale = FALSE) {
+                                      y_min_plot, top_margin, dec_sym, pct_scale = FALSE, x_levels = NULL) {
             add_pct <- function(pl, with_expand = FALSE) {
                 if (!pct_scale) return(pl)
                 lbl_fn <- function(z) paste0(round(z * 100), "%")
@@ -1489,7 +1650,21 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             use_post_hoc <- isTRUE(self$options$showPostHoc) && !is.null(ph_pairs) && length(ph_pairs) > 0
             if (!use_post_hoc) return(draw_overall(p))
 
-            valid_pairs <- Filter(function(item) !is.na(item$p_adj), ph_pairs)
+            valid_pairs <- if (!is.null(x_levels)) {
+                mapped <- list()
+                for (item in ph_pairs) {
+                    if (is.na(item$p_adj)) next
+                    i_idx <- if (!is.null(item$grp1)) match(item$grp1, x_levels) else item$i
+                    j_idx <- if (!is.null(item$grp2)) match(item$grp2, x_levels) else item$j
+                    if (is.na(i_idx) || is.na(j_idx) || i_idx == j_idx) next
+                    item$i <- min(i_idx, j_idx)
+                    item$j <- max(i_idx, j_idx)
+                    mapped[[length(mapped) + 1L]] <- item
+                }
+                mapped
+            } else {
+                Filter(function(item) !is.na(item$p_adj), ph_pairs)
+            }
             pairs_to_draw <- if (k_grp <= 3) {
                 valid_pairs
             } else {
@@ -1539,6 +1714,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 data.frame(x = factor(.("Sample")), y = as.numeric(vec))
             }
             df_plot <- na.omit(df_plot)
+            df_plot$x <- droplevels(df_plot$x)
 
             if (isTRUE(self$options$plotRemoveOutliers) && nrow(df_plot) > 0) {
                 keep_rows <- integer(0)
@@ -1560,11 +1736,16 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 }
                 if (length(keep_rows) > 0) {
                     df_plot <- df_plot[sort(keep_rows), , drop = FALSE]
+                } else {
+                    df_plot <- df_plot[0, , drop = FALSE]
                 }
             }
 
             if (nrow(df_plot) == 0) return(NULL)
-            n_levels <- length(levels(df_plot$x))
+            df_plot$x <- droplevels(df_plot$x)
+            x_levels <- levels(df_plot$x)
+            n_levels <- length(x_levels)
+            effective_group <- has_group && n_levels >= 2L
 
             if (plot_type == "density") {
                 p <- if (has_group) {
@@ -1596,7 +1777,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         plot.title = ggplot2::element_text(face = "bold", size = 13, hjust = 0.5)
                     )
                 }
-                if (isTRUE(self$options$plotSignif) && has_group && !is.null(stat_info) && !is.na(stat_info$pval)) {
+                if (isTRUE(self$options$plotSignif) && effective_group && !is.null(stat_info) && !is.na(stat_info$pval)) {
                     p <- p + ggplot2::annotate("label", x = Inf, y = Inf, label = private$.formatPlotP(stat_info$pval, dec_sym),
                                                hjust = 1.1, vjust = 1.4, color = "#e74c3c", fill = "white", fontface = "bold", size = 3.6)
                 }
@@ -1649,8 +1830,8 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 )
             }
 
-            if (isTRUE(self$options$plotSignif) && has_group && !is.null(stat_info)) {
-                k_grp <- length(levels(df_plot$x))
+            if (isTRUE(self$options$plotSignif) && effective_group && !is.null(stat_info)) {
+                k_grp <- n_levels
                 y_vals <- df_plot$y
                 y_max <- max(y_vals, na.rm = TRUE)
                 y_min <- min(y_vals, na.rm = TRUE)
@@ -1668,7 +1849,8 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     p = p, stat_info = stat_info, k_grp = k_grp,
                     y_base = y_max, tick_h = y_rng * 0.018, step_h = y_rng * 0.075,
                     base_offset = y_rng * 0.04, y_min_plot = y_min - y_rng * 0.05,
-                    top_margin = y_rng * 0.035, dec_sym = dec_sym, pct_scale = FALSE
+                    top_margin = y_rng * 0.035, dec_sym = dec_sym, pct_scale = FALSE,
+                    x_levels = x_levels
                 )
             }
             p
@@ -2500,7 +2682,7 @@ mTAB1Class <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             } else {
                 private$plot_stats_map[[plotVar]]
             }
-            dec_sym <- if (identical(getOption("OutDec"), ",")) "," else "."
+            dec_sym <- private$.getDecSymbol()
 
             group_name <- self$options$group
             has_group <- !is.null(group_name) && group_name != "" && (group_name %in% names(self$data))

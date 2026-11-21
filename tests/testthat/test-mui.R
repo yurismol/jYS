@@ -105,3 +105,44 @@ test_that("mUI column titling respects UImethod and youden", {
     )
     expect_equal(res_noyouden$stat$uistat$getColumn("int")$title, "Intersection")
 })
+
+test_that("mUI Step 4: plotTGR, plotROC, and plotMD render cleanly under dark theme with palette colors", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R", "jYS/R"), pattern = "^mui\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    set.seed(42)
+    ref_val <- sample(c("A", "B"), 80, replace = TRUE)
+    test_val <- rnorm(80) + ifelse(ref_val == "B", 1.8, 0)
+    df_ui <- data.frame(ref = factor(ref_val, levels = c("A", "B")), test = test_val)
+
+    dark_theme <- list(color = c("#FFFFFF", "#79A6EA"), fill = c("#1E1E1E", "#A6C4F1"), palette = "spss", bw = FALSE)
+    gg_def <- suppressWarnings(jmvcore:::getGGTheme("default", 1, "spss"))
+
+    an <- mUIClass$new(
+        options = mUIOptions$new(
+            test = "test", ref = "ref", refval = "B",
+            UImethod = "TGR", isTGR = TRUE, isROC = TRUE, isMD = TRUE, polygon = TRUE
+        ),
+        data = df_ui
+    )
+    an$run()
+    priv <- an$.__enclos_env__$private
+
+    for (spec in list(
+        list(fn = ".plotTGR", img = an$results$plotsTGR$get(key = "test")),
+        list(fn = ".plotROC", img = an$results$plotsROC$get(key = "test")),
+        list(fn = ".plotMD", img = an$results$plotsMD$get(key = "test"))
+    )) {
+        tmp_png <- tempfile(fileext = ".png")
+        grDevices::png(tmp_png, width = 500, height = 500)
+        ok <- tryCatch(
+            priv[[spec$fn]](spec$img, gg_def, dark_theme),
+            finally = {
+                if (grDevices::dev.cur() > 1L) grDevices::dev.off()
+                unlink(tmp_png)
+            }
+        )
+        expect_true(isTRUE(ok), info = spec$fn)
+    }
+})

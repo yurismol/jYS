@@ -211,6 +211,7 @@ items:
             - group
             - selgroup
             - method
+            - adjust
             - pval
             - flag
             - n

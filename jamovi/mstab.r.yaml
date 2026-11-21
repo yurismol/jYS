@@ -18,10 +18,12 @@ items:
           - dep
           - time
           - batch
+          - factors
           - specType
           - lsl
           - usl
           - alphaPool
+          - alphaFactor
           - confLevel
           - modelChoice
           - trans
@@ -78,13 +80,16 @@ items:
           - dep
           - time
           - batch
+          - factors
           - specType
           - lsl
           - usl
           - alphaPool
+          - alphaFactor
           - confLevel
           - modelChoice
           - trans
+          - accelCondition
           - storageCond
           - accelResult
           - intermedResult
@@ -115,10 +120,12 @@ items:
           - dep
           - time
           - batch
+          - factors
           - specType
           - lsl
           - usl
           - alphaPool
+          - alphaFactor
           - confLevel
           - modelChoice
           - trans
@@ -241,10 +248,12 @@ items:
           - dep
           - time
           - batch
+          - factors
           - specType
           - lsl
           - usl
           - alphaPool
+          - alphaFactor
           - confLevel
           - modelChoice
           - trans
@@ -301,10 +310,12 @@ items:
           - dep
           - time
           - batch
+          - factors
           - specType
           - lsl
           - usl
           - alphaPool
+          - alphaFactor
           - confLevel
           - modelChoice
           - trans
@@ -362,15 +373,23 @@ items:
           - dep
           - time
           - batch
+          - factors
           - specType
           - lsl
           - usl
           - alphaPool
+          - alphaFactor
           - confLevel
           - modelChoice
           - trans
           - accelCondition
+          - storageCond
+          - accelResult
+          - intermedResult
+          - supportingData
+          - littleChange
           - studyDuration
+          - proposedShelfLife
           - detailAttr
           - dep2
           - specType2
@@ -405,15 +424,23 @@ items:
           - dep
           - time
           - batch
+          - factors
           - specType
           - lsl
           - usl
           - alphaPool
+          - alphaFactor
           - confLevel
           - modelChoice
           - trans
           - accelCondition
+          - storageCond
+          - accelResult
+          - intermedResult
+          - supportingData
+          - littleChange
           - studyDuration
+          - proposedShelfLife
           - detailAttr
           - dep2
           - specType2
@@ -448,10 +475,12 @@ items:
           - dep
           - time
           - batch
+          - factors
           - specType
           - lsl
           - usl
           - alphaPool
+          - alphaFactor
           - confLevel
           - modelChoice
           - trans
@@ -487,15 +516,23 @@ items:
           - dep
           - time
           - batch
+          - factors
           - specType
           - lsl
           - usl
           - alphaPool
+          - alphaFactor
           - confLevel
           - modelChoice
           - trans
           - accelCondition
+          - storageCond
+          - accelResult
+          - intermedResult
+          - supportingData
+          - littleChange
           - studyDuration
+          - proposedShelfLife
           - detailAttr
           - dep2
           - specType2
@@ -537,9 +574,12 @@ items:
           - dep
           - time
           - batch
+          - factors
           - modelChoice
           - trans
           - alphaPool
+          - alphaFactor
+          - confLevel
           - detailAttr
           - dep2
           - specType2
@@ -574,15 +614,23 @@ items:
           - dep
           - time
           - batch
+          - factors
           - specType
           - lsl
           - usl
           - alphaPool
+          - alphaFactor
           - confLevel
           - modelChoice
           - accelCondition
+          - storageCond
+          - accelResult
+          - intermedResult
+          - supportingData
+          - littleChange
           - trans
           - studyDuration
+          - proposedShelfLife
           - detailAttr
           - dep2
           - specType2
@@ -617,8 +665,10 @@ items:
           - dep
           - time
           - batch
+          - factors
           - modelChoice
           - alphaPool
+          - alphaFactor
           - trans
           - detailAttr
           - dep2
@@ -650,6 +700,7 @@ items:
           - dep
           - time
           - batch
+          - factors
           - specType
           - lsl
           - usl
@@ -676,9 +727,15 @@ items:
           - trans5
           - confLevel
           - alphaPool
+          - alphaFactor
           - modelChoice
           - studyDuration
           - accelCondition
+          - storageCond
+          - accelResult
+          - intermedResult
+          - supportingData
+          - littleChange
           - detailAttr
       columns:
           - name: attr
@@ -711,6 +768,7 @@ items:
           - dep
           - time
           - batch
+          - factors
           - specType
           - lsl
           - usl
@@ -737,9 +795,15 @@ items:
           - trans5
           - confLevel
           - alphaPool
+          - alphaFactor
           - modelChoice
           - studyDuration
           - accelCondition
+          - storageCond
+          - accelResult
+          - intermedResult
+          - supportingData
+          - littleChange
           - detailAttr
       columns:
           - name: batch
@@ -779,6 +843,7 @@ items:
           - dep
           - time
           - batch
+          - factors
           - specType
           - lsl
           - usl
@@ -805,9 +870,16 @@ items:
           - trans5
           - confLevel
           - alphaPool
+          - alphaFactor
           - modelChoice
           - studyDuration
           - accelCondition
+          - storageCond
+          - accelResult
+          - intermedResult
+          - supportingData
+          - littleChange
+          - proposedShelfLife
           - detailAttr
 
     - name: arrhTable

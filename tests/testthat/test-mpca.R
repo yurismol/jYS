@@ -248,3 +248,100 @@ test_that("mPCA Direction 4.3: palBrewer defaults to 'none' and all plots render
         }
     }
 })
+
+test_that("mPCA gates regression/ROC, preserves skipped CV fold rows with note, and uses typed kmeans columns", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R", "jYS/R"), pattern = "^(classifier_roc|mpca\\.[hb])\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+    mPCA_fn <- if (exists("mPCA", mode = "function")) mPCA else jYS::mPCA
+
+    set.seed(11)
+    df_1lvl <- data.frame(
+        g = factor(rep("Only", 16)),
+        x1 = rnorm(16),
+        x2 = rnorm(16),
+        x3 = rnorm(16)
+    )
+    res_off <- mPCA_fn(
+        data = df_1lvl,
+        vars = c("x1", "x2", "x3"),
+        group = NULL,
+        selgroup = NULL,
+        classVar = "g",
+        npc = 2,
+        kmeansTable = TRUE,
+        kMeansK = 2,
+        regTable = FALSE,
+        rocPlot = FALSE,
+        show_roc_table = TRUE
+    )
+    expect_false("regTableWarn" %in% res_off$itemNames)
+    expect_equal(res_off$regTable$rowCount, 0)
+    expect_equal(res_off$rocTable$rowCount, 0)
+    expect_null(res_off$rocPlot$state)
+
+    df_km <- res_off$kmeansTable$asDF
+    expect_equal(nrow(df_km), 2)
+    expect_true("cluster" %in% names(df_km))
+    expect_true("grp_1" %in% names(df_km))
+    expect_true(is.integer(df_km$grp_1))
+    expect_equal(sum(df_km$grp_1), 16L)
+
+    # Multi-class (>2 levels) with regTable/rocPlot off emits no dropped-level warning
+    df_3lvl <- data.frame(
+        g = factor(rep(c("A", "B", "C"), each = 8)),
+        x1 = rnorm(24),
+        x2 = rnorm(24),
+        x3 = rnorm(24)
+    )
+    res_3_off <- mPCA_fn(
+        data = df_3lvl,
+        vars = c("x1", "x2", "x3"),
+        group = NULL,
+        selgroup = NULL,
+        classVar = "g",
+        npc = 2,
+        regTable = FALSE,
+        rocPlot = FALSE
+    )
+    expect_false("pcaRegDroppedLevelsWarn" %in% res_3_off$itemNames)
+
+    # Skipped CV fold keeps row with NA metrics and adds notes to regTable & rocTable
+    set.seed(55)
+    df_skip <- data.frame(
+        g = factor(c(rep("A", 20), rep("B", 2))),
+        x1 = rnorm(22),
+        x2 = rnorm(22),
+        x3 = rnorm(22)
+    )
+    res_skip <- suppressWarnings(mPCA_fn(
+        data = df_skip,
+        vars = c("x1", "x2", "x3"),
+        group = NULL,
+        selgroup = NULL,
+        classVar = "g",
+        npc = 2,
+        regTable = TRUE,
+        regKFold = 5,
+        rocPlot = TRUE,
+        show_roc_table = TRUE,
+        seed = 1
+    ))
+    reg_df <- res_skip$regTable$asDF
+    expect_equal(nrow(reg_df), 6) # 5 folds + Average (Mean)
+    expect_true(any(is.na(reg_df$accuracy[1:5])))
+    expect_true("skipped_folds_note" %in% names(res_skip$regTable$notes))
+    expect_true("skipped_folds_note" %in% names(res_skip$rocTable$notes))
+
+    # Verify YAML structure defines numeric kmeansAriTable and typed kmeansTable
+    ryaml_path <- if (file.exists("jamovi/mpca.r.yaml")) "jamovi/mpca.r.yaml" else "../../jamovi/mpca.r.yaml"
+    ryaml_obj <- yaml::yaml.load_file(ryaml_path)
+    items_by_name <- setNames(ryaml_obj$items, vapply(ryaml_obj$items, `[[`, "", "name"))
+    expect_true("kmeansAriTable" %in% names(items_by_name))
+    expect_equal(items_by_name$kmeansTable$columns[[1]]$name, "cluster")
+    expect_equal(items_by_name$kmeansTable$columns[[1]]$type, "text")
+    expect_true("npc" %in% items_by_name$kmeansTable$clearWith)
+    expect_equal(items_by_name$kmeansAriTable$columns[[2]]$name, "value")
+    expect_equal(items_by_name$kmeansAriTable$columns[[2]]$type, "number")
+})
+

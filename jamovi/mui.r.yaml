@@ -223,7 +223,6 @@ items:
           width:  500
           height: 500
           renderFun: .plotROC
-          requiresData: true
           clearWith:
               - ref
               - refval

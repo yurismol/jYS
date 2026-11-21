@@ -675,6 +675,7 @@ mCORResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "group",
                                 "selgroup",
                                 "method",
+                                "adjust",
                                 "pval",
                                 "flag",
                                 "n"),

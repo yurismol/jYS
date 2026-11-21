@@ -406,20 +406,10 @@ mCORClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         colnames(pcor) <- vars
         rownames(pcor) <- vars
 
-        # Calculate p-values for partial correlations
-        df_glasso <- n - length(vars)
-        corp_glasso <- matrix(NA, nrow=length(vars), ncol=length(vars))
-        if (df_glasso > 0) {
-            t_val <- ifelse(abs(pcor) < 1, pcor * sqrt(df_glasso / (1 - pcor^2)), Inf)
-            corp_glasso <- 2 * pt(abs(t_val), df = df_glasso, lower.tail = FALSE)
-            diag(corp_glasso) <- 0
+        # Regularized GLASSO estimates do not have valid classical t-test p-values
+        corp_glasso <- matrix(NA_real_, nrow = length(vars), ncol = length(vars))
 
-            if (self$options$adjust != 'none') {
-                corp_glasso <- private$.adjustMatrixUpperLowerP(corp_glasso, self$options$adjust)
-            }
-        }
-
-        list(pcor = pcor, corp = corp_glasso, df = df_glasso, pd_adjusted = pd_adjusted, corr = corr, n = n)
+        list(pcor = pcor, corp = corp_glasso, df = NA_integer_, pd_adjusted = pd_adjusted, corr = corr, n = n)
      },
 
      .computeClassicPartialCors = function(dat, vars, netMethod, corr) {
@@ -498,13 +488,13 @@ mCORClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     values[[paste0(colVarName, '[n]')]] <- ''
                 } else {
                     values[[paste0(colVarName, '[r]')]] <- pcor[i, j]
-                    values[[paste0(colVarName, '[p]')]] <- corp_glasso[i, j]
+                    values[[paste0(colVarName, '[p]')]] <- if (netMethod == "glasso" || is.na(corp_glasso[i, j])) '' else corp_glasso[i, j]
                     values[[paste0(colVarName, '[n]')]] <- n
                 }
             }
             glassoTable$setRow(rowKey=rowVarName, values)
 
-            if (self$options$flag && df_glasso > 0) {
+            if (netMethod != "glasso" && self$options$flag && !is.na(df_glasso) && df_glasso > 0) {
                 for (j in seq_along(vars)) {
                     colVarName <- vars[[j]]
                     if (j != i && (j < i || netMethod == "semiclassic")) {
@@ -529,17 +519,24 @@ mCORClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             glassoTable$setNote('pd_warning', NULL)
         }
 
-        if (self$options$flag) {
-            sign <- '* p < .05, ** p < .01, *** p < .001'
-            glassoTable$setNote('flag', sign)
-        } else {
+        if (netMethod == "glasso") {
             glassoTable$setNote('flag', NULL)
-        }
-
-        if (self$options$adjust != 'none') {
-            glassoTable$setNote('adjust', jmvcore::format(.("Simultaneous multiple correlation comparisons using {n} method"), n=self$options$adjust))
-        } else {
             glassoTable$setNote('adjust', NULL)
+            glassoTable$setNote('glasso_p_note', .("Regularized GLASSO estimates do not have p-values or significance stars; a non-zero partial correlation indicates an edge selected by the regularization."))
+        } else {
+            glassoTable$setNote('glasso_p_note', NULL)
+            if (self$options$flag) {
+                sign <- '* p < .05, ** p < .01, *** p < .001'
+                glassoTable$setNote('flag', sign)
+            } else {
+                glassoTable$setNote('flag', NULL)
+            }
+
+            if (self$options$adjust != 'none') {
+                glassoTable$setNote('adjust', jmvcore::format(.("Simultaneous multiple correlation comparisons using {n} method"), n=self$options$adjust))
+            } else {
+                glassoTable$setNote('adjust', NULL)
+            }
         }
 
         if (netMethod == "glasso") {

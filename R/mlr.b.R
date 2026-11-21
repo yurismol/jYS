@@ -51,8 +51,9 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             )
 
             private$.saveLmrPredictions(ctx, full_res)
-            private$.populateLmrRiskStrat(ctx, full_res)
-            private$.populateLmrMisclassified(ctx, full_res)
+            eval_ctx <- private$.buildLmrEvalContext(ctx, full_res, val_res)
+            private$.populateLmrRiskStrat(ctx, eval_ctx)
+            private$.populateLmrMisclassified(ctx, eval_ctx)
             private$.populateLmrRoc(ctx, full_res, val_res)
         },
 
@@ -255,6 +256,9 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (ctx$is_multinomial) {
                 fit_train <- private$.fit_multinom(X_train_selected, y_train)
                 val_prob <- predict(fit_train, newdata = as.data.frame(X_test_selected), type = "probs")
+                if (is.null(dim(val_prob))) {
+                    val_prob <- matrix(val_prob, nrow = 1L, dimnames = list(NULL, names(val_prob)))
+                }
                 val_y <- ctx$y_target[test_idx]
                 val_pred <- predict(fit_train, newdata = as.data.frame(X_test_selected), type = "class")
                 val_acc <- mean(val_pred == val_y) * 100
@@ -270,7 +274,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 val_auc <- if (inherits(r_val_roc, "try-error")) NA else as.numeric(pROC::auc(r_val_roc))
             }
 
-            list(val_acc = val_acc, val_auc = val_auc, val_prob = val_prob, val_y = val_y)
+            list(val_acc = val_acc, val_auc = val_auc, val_prob = val_prob, val_y = val_y, test_idx = test_idx)
         },
 
         .runSingleLmrCvFold = function(ctx, tr_idx, t_idx, y_source) {
@@ -384,7 +388,6 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             n_obs <- nrow(ctx$X_all)
             cv_repeats <- ctx$cv_repeats
             rep_accs <- numeric(cv_repeats)
-            rep_aucs <- numeric(cv_repeats)
             cv_errors <- 0
             cv_acc <- NA
             cv_auc <- NA
@@ -414,15 +417,14 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                         }
                     }
                     rep_accs[r] <- mean(fold_classes == ctx$y_target) * 100
-                    r_rep_roc <- try(pROC::multiclass.roc(ctx$y_target, fold_probs, quiet = TRUE), silent = TRUE)
-                    rep_aucs[r] <- if (inherits(r_rep_roc, "try-error")) NA else as.numeric(pROC::auc(r_rep_roc))
                 }
 
                 if (cv_errors == 0) {
                     cv_acc <- mean(rep_accs, na.rm = TRUE)
-                    cv_auc <- mean(rep_aucs, na.rm = TRUE)
                     cv_prob <- subject_probs / cv_repeats
                     cv_y <- ctx$y_target
+                    r_cv_roc <- try(pROC::multiclass.roc(cv_y, cv_prob, quiet = TRUE), silent = TRUE)
+                    cv_auc <- if (inherits(r_cv_roc, "try-error")) NA else as.numeric(pROC::auc(r_cv_roc))
                 }
             } else {
                 subject_probs <- numeric(n_obs)
@@ -443,15 +445,14 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     }
                     r_pred <- private$.lmrPredictions(fold_probs)
                     rep_accs[r] <- private$.lmrAccuracy(r_pred, ctx$y_num)
-                    r_rep_roc <- try(pROC::roc(ctx$y_num, fold_probs, quiet = TRUE), silent = TRUE)
-                    rep_aucs[r] <- if (inherits(r_rep_roc, "try-error")) NA else as.numeric(pROC::auc(r_rep_roc))
                 }
 
                 if (cv_errors == 0) {
                     cv_acc <- mean(rep_accs, na.rm = TRUE)
-                    cv_auc <- mean(rep_aucs, na.rm = TRUE)
                     cv_prob <- subject_probs / cv_repeats
                     cv_y <- ctx$y_num
+                    r_cv_roc <- try(pROC::roc(cv_y, cv_prob, quiet = TRUE), silent = TRUE)
+                    cv_auc <- if (inherits(r_cv_roc, "try-error")) NA else as.numeric(pROC::auc(r_cv_roc))
                 }
             }
 
@@ -468,7 +469,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
         .runLmrValidation = function(ctx) {
             val_res <- list(
-                val_acc = NA, val_auc = NA, val_prob = NULL, val_y = NULL,
+                val_acc = NA, val_auc = NA, val_prob = NULL, val_y = NULL, test_idx = NULL,
                 cv_acc = NA, cv_auc = NA, cv_prob = NULL, cv_y = NULL
             )
             set.seed(self$options$seed)
@@ -480,6 +481,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 val_res$val_auc <- ho$val_auc
                 val_res$val_prob <- ho$val_prob
                 val_res$val_y <- ho$val_y
+                val_res$test_idx <- ho$test_idx
             } else if (ctx$partition == "kfold") {
                 kf <- private$.runLmrKfold(ctx)
                 val_res$cv_acc <- kf$cv_acc
@@ -496,15 +498,47 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             val_res
         },
 
+        .getLmrPredProbMeta = function(is_multinomial, pos_label = NULL) {
+            if (is_multinomial) {
+                list(
+                    title = .("Predicted Class Probability"),
+                    description = .("Logistic Regression Predicted Class Probability (Max-Class)")
+                )
+            } else {
+                list(
+                    title = .("Predicted Positive-Class Probability"),
+                    description = if (!is.null(pos_label)) {
+                        jmvcore::format(.("Logistic Regression Predicted Probability of Positive Class ({level})"), level = pos_label)
+                    } else {
+                        .("Logistic Regression Predicted Probability of Positive Class")
+                    }
+                )
+            }
+        },
+
         .saveLmrPredictions = function(ctx, full_res) {
+            info_table <- self$results$infoTable
+            if (isTRUE(self$options$predClass) || isTRUE(self$options$predProb)) {
+                info_table$setNote("save_scope_note", .("Saved predictions (predClass / predProb) use the full-dataset model (in-sample)."))
+            } else {
+                info_table$setNote("save_scope_note", NULL)
+            }
+
             if (!((self$options$predClass && self$results$predClass$isNotFilled()) ||
                   (self$options$predProb && self$results$predProb$isNotFilled()))) {
                 return()
             }
 
+            prob_meta <- private$.getLmrPredProbMeta(ctx$is_multinomial, ctx$pos_class_label)
+            self$results$predProb$setTitle(prob_meta$title)
+            self$results$predProb$setDescription(prob_meta$description)
+
             X_df <- as.data.frame(full_res$X_selected)
             if (ctx$is_multinomial) {
                 full_probs <- predict(full_res$fit_full, newdata = X_df, type = "probs")
+                if (is.null(dim(full_probs))) {
+                    full_probs <- matrix(full_probs, nrow = 1L, dimnames = list(NULL, names(full_probs)))
+                }
                 full_classes <- predict(full_res$fit_full, newdata = X_df, type = "class")
                 pred_prob_vals <- apply(full_probs, 1, max)
                 pred_class_vals <- as.character(full_classes)
@@ -525,10 +559,69 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
         },
 
-        .populateLmrRiskStrat = function(ctx, full_res) {
+        .buildLmrEvalContext = function(ctx, full_res, val_res) {
+            eval_y <- ctx$y
+            eval_y_num <- ctx$y_num
+            eval_row_ids <- as.integer(rownames(ctx$clean_data))
+            eval_scope <- "insample"
+            partition <- ctx$partition
+
+            if (partition == "holdout" && !is.null(val_res$val_prob) && !is.null(val_res$test_idx)) {
+                eval_probs <- val_res$val_prob
+                eval_y <- ctx$y[val_res$test_idx]
+                if (!ctx$is_multinomial) {
+                    eval_y_num <- ctx$y_num[val_res$test_idx]
+                }
+                eval_row_ids <- eval_row_ids[val_res$test_idx]
+                eval_scope <- "holdout"
+            } else if (partition %in% c("kfold", "repeated_kfold") && !is.null(val_res$cv_prob)) {
+                eval_probs <- val_res$cv_prob
+                eval_scope <- partition
+            } else {
+                eval_probs <- full_res$train_prob
+            }
+
+            if (ctx$is_multinomial) {
+                if (is.null(dim(eval_probs))) {
+                    eval_probs <- matrix(eval_probs, nrow = 1L, dimnames = list(NULL, names(eval_probs)))
+                }
+                if (all(ctx$y_levels %in% colnames(eval_probs))) {
+                    eval_probs <- eval_probs[, ctx$y_levels, drop = FALSE]
+                }
+                pred_idx <- max.col(eval_probs, ties.method = "first")
+                pred_labels <- ctx$y_levels[pred_idx]
+                conf_vals <- eval_probs[cbind(seq_len(nrow(eval_probs)), pred_idx)]
+                pos_probs <- NULL
+            } else {
+                pos_probs <- as.numeric(eval_probs)
+                pred_labels <- ifelse(pos_probs >= 0.5, ctx$pos_class_label, ctx$neg_class_label)
+                conf_vals <- ifelse(pos_probs >= 0.5, pos_probs, 1 - pos_probs)
+            }
+
+            eval_scope_note <- switch(eval_scope,
+                holdout = .("Evaluated on the hold-out validation set (out-of-sample)."),
+                kfold = .("Evaluated using K-fold cross-validation predictions (out-of-sample)."),
+                repeated_kfold = .("Evaluated using repeated stratified K-fold cross-validation probabilities averaged across repeats (out-of-sample)."),
+                insample = .("Validation predictions unavailable; evaluated in-sample using the full-dataset model."),
+                NULL
+            )
+
+            list(
+                eval_y = eval_y,
+                eval_y_num = eval_y_num,
+                eval_row_ids = eval_row_ids,
+                pos_probs = pos_probs,
+                pred_labels = pred_labels,
+                conf_vals = conf_vals,
+                eval_scope_note = eval_scope_note
+            )
+        },
+
+        .populateLmrRiskStrat = function(ctx, eval_ctx) {
             if (!self$options$show_risk_strat) return()
 
             risk_table <- self$results$riskTable
+            risk_table$deleteRows()
             low_cut <- self$options$risk_cut_low
             high_cut <- self$options$risk_cut_high
 
@@ -539,13 +632,14 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
 
             if (!ctx$is_multinomial) {
-                pos_probs <- predict(full_res$fit_full, newdata = as.data.frame(full_res$X_selected), type = "response")
-                y_pos <- (ctx$y_num == 1)
-                N_clean <- length(ctx$y_num)
+                pos_probs <- eval_ctx$pos_probs
+                valid_mask <- !is.na(pos_probs)
+                y_pos <- (eval_ctx$eval_y_num == 1)
+                N_clean <- sum(valid_mask)
 
-                idx_low <- pos_probs < low
-                idx_mod <- pos_probs >= low & pos_probs < high
-                idx_high <- pos_probs >= high
+                idx_low <- valid_mask & (pos_probs < low)
+                idx_mod <- valid_mask & (pos_probs >= low & pos_probs < high)
+                idx_high <- valid_mask & (pos_probs >= high)
 
                 cats <- list(
                     list(name_key = .("Low Risk"), range = paste0("< ", round(low * 100, 1), "%"), idx = idx_low),
@@ -553,7 +647,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     list(name_key = .("High Risk"), range = paste0("≥ ", round(high * 100, 1), "%"), idx = idx_high)
                 )
 
-                tot_events <- sum(y_pos, na.rm = TRUE)
+                tot_events <- sum(y_pos[valid_mask], na.rm = TRUE)
                 for (c_item in cats) {
                     cnt <- sum(c_item$idx, na.rm = TRUE)
                     ev <- sum(y_pos[c_item$idx], na.rm = TRUE)
@@ -580,28 +674,20 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     events = tot_events,
                     event_rate = tot_rate
                 ))
+                risk_table$setNote("eval_scope_note", eval_ctx$eval_scope_note)
             }
         },
 
-        .populateLmrMisclassified = function(ctx, full_res) {
+        .populateLmrMisclassified = function(ctx, eval_ctx) {
             if (!self$options$show_misclassified) return()
 
             misc_table <- self$results$misclassifiedTable
             misc_table$deleteRows()
 
-            orig_row_nums <- as.integer(rownames(ctx$clean_data))
-            actual_chars <- as.character(ctx$y)
-            X_df <- as.data.frame(full_res$X_selected)
-
-            if (ctx$is_multinomial) {
-                m_probs <- predict(full_res$fit_full, newdata = X_df, type = "probs")
-                pred_chars <- as.character(predict(full_res$fit_full, newdata = X_df, type = "class"))
-                conf_vals <- apply(m_probs, 1, max)
-            } else {
-                b_probs <- predict(full_res$fit_full, newdata = X_df, type = "response")
-                pred_chars <- ifelse(b_probs >= 0.5, ctx$pos_class_label, ctx$neg_class_label)
-                conf_vals <- ifelse(b_probs >= 0.5, b_probs, 1 - b_probs)
-            }
+            orig_row_nums <- eval_ctx$eval_row_ids
+            actual_chars <- as.character(eval_ctx$eval_y)
+            pred_chars <- eval_ctx$pred_labels
+            conf_vals <- eval_ctx$conf_vals
 
             misc_count <- 0
             max_misc_rows <- 100
@@ -641,6 +727,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             } else {
                 misc_table$setNote("n_misc", NULL)
             }
+            misc_table$setNote("eval_scope_note", eval_ctx$eval_scope_note)
         },
 
         .setLmrRocItem = function(image_roc, parent_state, key, title, state_obj) {
@@ -1345,6 +1432,11 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             } else {
                 info_table$setNote('firth_note', NULL)
             }
+            if (partition == "repeated_kfold") {
+                info_table$setNote('cv_auc_note', .("Repeated K-Fold CV AUC is computed from subject-level out-of-fold probabilities averaged across repeats (matching the ROC table and plot); CV Accuracy is averaged across repeats."))
+            } else {
+                info_table$setNote('cv_auc_note', NULL)
+            }
         },
         
         # ----------------------------------------------------
@@ -1505,10 +1597,33 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             measureTypes <- "factor"
             self$results$predClass$set(keys, titles, descriptions, measureTypes)
             
-            # Predict Prob
+            # Predict Prob (P(positive) for binary, max-class probability for multinomial)
+            is_multi <- FALSE
+            pos_label <- NULL
+            dep <- self$options$dep
+            if (!is.null(dep) && !is.null(self$data) && dep %in% names(self$data)) {
+                dep_col <- self$data[[dep]]
+                dep_lvls <- if (nrow(self$data) > 0) {
+                    levels(droplevels(as.factor(dep_col)))
+                } else if (is.factor(dep_col)) {
+                    levels(dep_col)
+                } else {
+                    character(0)
+                }
+                if (length(dep_lvls) > 2L) {
+                    is_multi <- TRUE
+                } else if (length(dep_lvls) == 2L) {
+                    ref_level <- self$options$refLevel
+                    if (!is.null(ref_level) && nzchar(ref_level) && ref_level %in% dep_lvls) {
+                        dep_lvls <- levels(stats::relevel(factor(dep_lvls, levels = dep_lvls), ref = ref_level))
+                    }
+                    pos_label <- dep_lvls[2]
+                }
+            }
+            prob_meta <- private$.getLmrPredProbMeta(is_multi, pos_label)
             keys <- "predProb"
-            titles <- .("Predicted Probability")
-            descriptions <- .("Logistic Regression Predicted Probability")
+            titles <- prob_meta$title
+            descriptions <- prob_meta$description
             measureTypes <- "continuous"
             self$results$predProb$set(keys, titles, descriptions, measureTypes)
         },
@@ -1522,8 +1637,6 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 ggtheme = ggtheme,
                 theme = theme,
                 options = self$options,
-                defaultTrainColor = "#3366B2",
-                defaultCvColor = "#46B233",
                 mainTitle = .("ROC curves"),
                 kfoldLabel = .("K-Fold CV (AUC = {auc})")
             )
@@ -1581,8 +1694,12 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 df$or_plot <- ifelse(df$or_plot < lower_threshold, lower_threshold, df$or_plot)
             }
             
+            fg_col <- if (!is.null(theme) && !is.null(theme$color) && length(theme$color) >= 1L) theme$color[1] else "#333333"
+            bg_col <- if (!is.null(theme) && !is.null(theme$fill) && length(theme$fill) >= 1L) theme$fill[1] else "#FFFFFF"
+            pal_theme <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
+
             p <- ggplot2::ggplot(df, ggplot2::aes(x = term_label, y = or_plot)) +
-                ggplot2::geom_hline(yintercept = 1, linetype = "dashed", color = "#E54028", linewidth = 0.8)
+                ggplot2::geom_hline(yintercept = 1, linetype = "dashed", color = ggplot2::alpha(fg_col, 0.65), linewidth = 0.8)
                 
             df_unclipped <- df[!df$clip_lower & !df$clip_upper, ]
             df_clip_up <- df[!df$clip_lower & df$clip_upper, ]
@@ -1651,8 +1768,6 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 )
             }
             
-            bg_col <- if (!is.null(theme) && !is.null(theme$fill) && length(theme$fill) >= 1L) theme$fill[1] else "#FFFFFF"
-            pal_theme <- if (!is.null(theme) && !is.null(theme$palette) && nzchar(theme$palette)) theme$palette else "jmv"
             ggtheme_obj <- if (is.null(ggtheme)) {
                 ggplot2::theme_bw()
             } else if (is.list(ggtheme) && !inherits(ggtheme, "theme")) {

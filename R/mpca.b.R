@@ -321,6 +321,8 @@ mPCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         },
 
         .runKmeansComparison = function(pca_res, n_comp, class_groups) {
+            kmTable <- self$results$kmeansTable
+            ariTable <- if ("kmeansAriTable" %in% names(self$results)) self$results$get("kmeansAriTable") else NULL
             # 5. K-Means clustering comparison
             if (self$options$kmeansTable && !is.null(class_groups)) {
                 km_try <- try({
@@ -330,17 +332,48 @@ mPCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     })
 
                     tbl <- table(Cluster = km_res$cluster, RealGroup = class_groups)
-                    kmTable <- self$results$kmeansTable
                     kmTable$deleteRows()
 
-                    # Show contingency table in results
-                    kmTable$addRow(rowKey="header", values=list(metric=.("Contingency Matrix (Clusters vs Groups):"), value=""))
-                    for (cl in 1:k_val) {
-                        matches <- paste(sapply(colnames(tbl), function(cn) paste0(cn, ": ", tbl[cl, cn])), collapse=" | ")
-                        kmTable$addRow(rowKey=paste0("cl_", cl), values=list(
-                            metric = paste0(.("K-Means Cluster"), " ", cl),
-                            value = matches
-                        ))
+                    # Ensure Cluster text column and hide legacy pre-rebuild columns if present
+                    if (!("cluster" %in% names(kmTable$columns))) {
+                        kmTable$addColumn(name = "cluster", title = .("Cluster"), type = "text")
+                    }
+                    for (legacy_col in c("metric", "value")) {
+                        if (legacy_col %in% names(kmTable$columns)) {
+                            kmTable$getColumn(legacy_col)$setVisible(FALSE)
+                        }
+                    }
+
+                    grp_levels <- colnames(tbl)
+                    for (i in seq_along(grp_levels)) {
+                        cname <- paste0("grp_", i)
+                        if (!(cname %in% names(kmTable$columns))) {
+                            kmTable$addColumn(
+                                name = cname,
+                                title = grp_levels[i],
+                                type = "integer",
+                                superTitle = .("Real Group")
+                            )
+                        } else {
+                            col_obj <- kmTable$getColumn(cname)
+                            col_obj$setTitle(grp_levels[i])
+                            col_obj$setVisible(TRUE)
+                        }
+                    }
+                    extra_cols <- grep("^grp_[0-9]+$", names(kmTable$columns), value = TRUE)
+                    for (ec in extra_cols) {
+                        idx <- suppressWarnings(as.integer(sub("^grp_", "", ec)))
+                        if (is.na(idx) || idx > length(grp_levels)) {
+                            kmTable$getColumn(ec)$setVisible(FALSE)
+                        }
+                    }
+
+                    for (cl in seq_len(nrow(tbl))) {
+                        row_vals <- list(cluster = paste0(.("Cluster"), " ", rownames(tbl)[cl]))
+                        for (i in seq_along(grp_levels)) {
+                            row_vals[[paste0("grp_", i)]] <- as.integer(tbl[cl, i])
+                        }
+                        kmTable$addRow(rowKey = paste0("cl_", cl), values = row_vals)
                     }
 
                     # Adjusted Rand Index (ARI) calculation
@@ -354,12 +387,20 @@ mPCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                         if (( (sum_a_i_c2 + sum_b_j_c2)/2 - expected ) == 0) return(1)
                         (sum_n_ij_c2 - expected) / ( (sum_a_i_c2 + sum_b_j_c2)/2 - expected )
                     }
-                    ari_val <- calc_ari(tbl)
-                    kmTable$addRow(rowKey="blank", values=list(metric="", value=""))
-                    kmTable$addRow(rowKey="ari", values=list(
-                        metric = .("Adjusted Rand Index (ARI)"),
-                        value = sprintf("%.4f", ari_val)
-                    ))
+                    ari_val <- as.numeric(calc_ari(tbl))
+                    if (!is.null(ariTable)) {
+                        ariTable$deleteRows()
+                        ariTable$addRow(rowKey = "ari", values = list(
+                            metric = .("Adjusted Rand Index (ARI)"),
+                            value = ari_val
+                        ))
+                        kmTable$setNote("ari_note", NULL)
+                    } else {
+                        kmTable$setNote("ari_note", jmvcore::format(
+                            .("Adjusted Rand Index (ARI) = {ari}"),
+                            ari = formatC(ari_val, digits = 4, format = "f")
+                        ))
+                    }
                 }, silent = TRUE)
                 if (inherits(km_try, "try-error")) {
                     self$results$insert(1, jmvcore::Notice$new(self$options, name="kmeansError",
@@ -369,20 +410,23 @@ mPCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
         },
 
-        .runPcaKfoldCv = function(scores_df, regTable, k_folds) {
+        .runPcaKfoldCv = function(scores_df, regTable, k_folds, rocTable = NULL) {
             folds <- private$.with_seed(self$options$seed, function() {
                 sample(cut(seq(1, nrow(scores_df)), breaks=k_folds, labels=FALSE))
             })
 
-            cv_acc <- numeric(k_folds)
-            cv_sens <- numeric(k_folds)
-            cv_spec <- numeric(k_folds)
-            cv_auc <- numeric(k_folds)
+            cv_acc <- rep(NA_real_, k_folds)
+            cv_sens <- rep(NA_real_, k_folds)
+            cv_spec <- rep(NA_real_, k_folds)
+            cv_auc <- rep(NA_real_, k_folds)
 
             # Collect out-of-fold cross-validation predictions
-            cv_prob <- rep(NA, nrow(scores_df))
+            cv_prob <- rep(NA_real_, nrow(scores_df))
+            skipped_folds <- integer(0)
 
-            regTable$deleteRows()
+            if (!is.null(regTable)) {
+                regTable$deleteRows()
+            }
 
             for (fold_idx in 1:k_folds) {
                 private$.checkpoint()
@@ -391,10 +435,16 @@ mPCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 test_data <- scores_df[test_indices, , drop=FALSE]
 
                 if (length(unique(train_data$target)) < 2 || length(unique(test_data$target)) < 2) {
-                    cv_acc[fold_idx] <- NA
-                    cv_sens[fold_idx] <- NA
-                    cv_spec[fold_idx] <- NA
-                    cv_auc[fold_idx] <- NA
+                    skipped_folds <- c(skipped_folds, fold_idx)
+                    if (!is.null(regTable)) {
+                        regTable$addRow(rowKey=fold_idx, values=list(
+                            fold = paste0(.("Fold"), " ", fold_idx),
+                            accuracy = NA_real_,
+                            sensitivity = NA_real_,
+                            specificity = NA_real_,
+                            auc = NA_real_
+                        ))
+                    }
                     next
                 }
 
@@ -420,23 +470,44 @@ mPCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 roc_fold <- try(pROC::roc(actuals, preds, quiet=TRUE), silent=TRUE)
                 cv_auc[fold_idx] <- if (inherits(roc_fold, "try-error")) NA else as.numeric(roc_fold$auc)
 
-                regTable$addRow(rowKey=fold_idx, values=list(
-                    fold = paste0(.("Fold"), " ", fold_idx),
-                    accuracy = cv_acc[fold_idx],
-                    sensitivity = cv_sens[fold_idx],
-                    specificity = cv_spec[fold_idx],
-                    auc = cv_auc[fold_idx]
+                if (!is.null(regTable)) {
+                    regTable$addRow(rowKey=fold_idx, values=list(
+                        fold = paste0(.("Fold"), " ", fold_idx),
+                        accuracy = cv_acc[fold_idx],
+                        sensitivity = cv_sens[fold_idx],
+                        specificity = cv_spec[fold_idx],
+                        auc = cv_auc[fold_idx]
+                    ))
+                }
+            }
+
+            mean_or_na <- function(x) if (all(is.na(x))) NA_real_ else mean(x, na.rm = TRUE)
+
+            # Add Mean row
+            if (!is.null(regTable)) {
+                regTable$addRow(rowKey="mean", values=list(
+                    fold = .("Average (Mean)"),
+                    accuracy = mean_or_na(cv_acc),
+                    sensitivity = mean_or_na(cv_sens),
+                    specificity = mean_or_na(cv_spec),
+                    auc = mean_or_na(cv_auc)
                 ))
             }
 
-            # Add Mean row
-            regTable$addRow(rowKey="mean", values=list(
-                fold = .("Average (Mean)"),
-                accuracy = mean(cv_acc, na.rm=TRUE),
-                sensitivity = mean(cv_sens, na.rm=TRUE),
-                specificity = mean(cv_spec, na.rm=TRUE),
-                auc = mean(cv_auc, na.rm=TRUE)
-            ))
+            skip_note <- if (length(skipped_folds) > 0) {
+                jmvcore::format(
+                    .("CV fold(s) {folds} skipped due to a single class in the training or test split and excluded from K-Fold CV ROC."),
+                    folds = paste(skipped_folds, collapse = ", ")
+                )
+            } else {
+                NULL
+            }
+            if (!is.null(regTable)) {
+                regTable$setNote("skipped_folds_note", skip_note)
+            }
+            if (!is.null(rocTable)) {
+                rocTable$setNote("skipped_folds_note", skip_note)
+            }
 
             cv_prob
         },
@@ -525,12 +596,28 @@ mPCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         },
 
         .runPcaRegressionAndRoc = function(pca_res, n_comp, prep) {
+            want_reg <- isTRUE(self$options$regTable)
+            want_roc <- isTRUE(self$options$rocPlot)
+            want_roc_tbl <- want_roc && isTRUE(self$options$show_roc_table)
+
+            regTable <- self$results$regTable
+            rocTable <- self$results$rocTable
+
+            if (!(want_reg || want_roc || want_roc_tbl)) {
+                regTable$deleteRows()
+                regTable$setNote("dropped_levels_note", NULL)
+                regTable$setNote("skipped_folds_note", NULL)
+                rocTable$deleteRows()
+                rocTable$setNote("skipped_folds_note", NULL)
+                self$results$rocPlot$setState(NULL)
+                return()
+            }
+
             # 6. Regression Model & ROC & K-fold Validation
             reg_try <- try({
                 class_groups <- prep$class_groups
                 if (!is.null(class_groups)) {
                     levels_present <- levels(class_groups)
-                    regTable <- self$results$regTable
 
                     if (length(levels_present) >= 2) {
                         lvl1 <- levels_present[1]
@@ -542,10 +629,12 @@ mPCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                                 .("Binary logistic regression and ROC analysis require 2 class levels: kept '{l1}' and '{l2}', excluded {dropped}."),
                                 l1 = lvl1, l2 = lvl2, dropped = dropped_lvls
                             )
-                            if (isTRUE(self$options$regTable) || isTRUE(self$options$rocPlot) || isTRUE(self$options$show_roc_table)) {
-                                private$.set_notice("pcaRegDroppedLevelsWarn", jmvcore::NoticeType$WARNING, drop_msg)
+                            private$.set_notice("pcaRegDroppedLevelsWarn", jmvcore::NoticeType$WARNING, drop_msg)
+                            if (want_reg) {
+                                regTable$setNote("dropped_levels_note", drop_msg)
+                            } else {
+                                regTable$setNote("dropped_levels_note", NULL)
                             }
-                            regTable$setNote("dropped_levels_note", drop_msg)
                         } else {
                             regTable$setNote("dropped_levels_note", NULL)
                         }
@@ -559,28 +648,40 @@ mPCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                         scores_df$target <- target_numeric
 
                         # K-fold Cross-Validation
-                        cv_prob <- private$.runPcaKfoldCv(scores_df, regTable, self$options$regKFold)
+                        cv_prob <- private$.runPcaKfoldCv(
+                            scores_df,
+                            regTable = if (want_reg) regTable else NULL,
+                            self$options$regKFold,
+                            rocTable = if (want_roc_tbl) rocTable else NULL
+                        )
+                        if (!want_reg) {
+                            regTable$deleteRows()
+                            regTable$setNote("skipped_folds_note", NULL)
+                        }
 
                         # Full model ROC curve state
                         full_model <- glm(target ~ ., data=scores_df, family=binomial)
                         full_preds <- predict(full_model, type="response")
 
-                        self$results$rocPlot$setState(list(
-                            y_num = target_numeric,
-                            train_prob = full_preds,
-                            val_y = NULL,
-                            val_prob = NULL,
-                            cv_y = target_numeric,
-                            cv_prob = cv_prob,
-                            partition = "kfold",
-                            roc_x = self$options$roc_x,
-                            roc_unit = self$options$roc_unit,
-                            show_roc_cut = self$options$show_roc_cut
-                        ))
+                        if (want_roc) {
+                            self$results$rocPlot$setState(list(
+                                y_num = target_numeric,
+                                train_prob = full_preds,
+                                val_y = NULL,
+                                val_prob = NULL,
+                                cv_y = target_numeric,
+                                cv_prob = cv_prob,
+                                partition = "kfold",
+                                roc_x = self$options$roc_x,
+                                roc_unit = self$options$roc_unit,
+                                show_roc_cut = self$options$show_roc_cut
+                            ))
+                        } else {
+                            self$results$rocPlot$setState(NULL)
+                        }
 
                         # Populate ROC Table
-                        if (self$options$show_roc_table && requireNamespace("pROC", quietly = TRUE)) {
-                            rocTable <- self$results$rocTable
+                        if (want_roc_tbl && requireNamespace("pROC", quietly = TRUE)) {
                             rocTable$deleteRows()
 
                             is_pct <- self$options$roc_unit == "percent"
@@ -589,11 +690,16 @@ mPCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                             private$.addPcaRocRow(rocTable, .("Training"), target_numeric, full_preds, mult)
                             private$.addPcaRocRow(rocTable, .("K-Fold CV"), target_numeric, cv_prob, mult)
                         } else {
-                            self$results$rocTable$deleteRows()
+                            rocTable$deleteRows()
+                            rocTable$setNote("skipped_folds_note", NULL)
                         }
                     } else {
-                        regTable <- self$results$regTable
                         regTable$deleteRows()
+                        regTable$setNote("dropped_levels_note", NULL)
+                        regTable$setNote("skipped_folds_note", NULL)
+                        rocTable$deleteRows()
+                        rocTable$setNote("skipped_folds_note", NULL)
+                        self$results$rocPlot$setState(NULL)
                         self$results$insert(1, jmvcore::Notice$new(self$options, name="regTableWarn",
                             type=jmvcore::NoticeType$WARNING,
                             content=jmvcore::.("Grouping variable must have at least 2 levels for regression and ROC analysis.")))

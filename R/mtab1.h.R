@@ -430,6 +430,7 @@ mTAB1Results <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 clearWith=list(
                     "vars",
                     "group",
+                    "method",
                     "normAlpha",
                     "varEqual"),
                 columns=list(
@@ -507,9 +508,13 @@ mTAB1Results <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         `title`="Comparison", 
                         `type`="text"),
                     list(
+                        `name`="stat_name", 
+                        `title`="Stat", 
+                        `type`="text"),
+                    list(
                         `name`="stat", 
                         `title`="Statistic", 
-                        `type`="text"),
+                        `type`="number"),
                     list(
                         `name`="p_raw", 
                         `title`="Raw p", 

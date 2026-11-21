@@ -6,9 +6,7 @@
 
 .getClassifierPalette <- function(n_classes,
                                   pal_brewer = "none",
-                                  theme = NULL,
-                                  defaultTrainColor = "#3366B2",
-                                  defaultCvColor = "#46B233") {
+                                  theme = NULL) {
     if (!is.null(pal_brewer) && pal_brewer != "none") {
         max_n <- switch(pal_brewer,
             "Accent" = 8, "Dark2" = 8, "Paired" = 12, "Pastel1" = 9,
@@ -39,10 +37,6 @@
                                      ggtheme,
                                      theme,
                                      options,
-                                     ensureDataFn = NULL,
-                                     runFn = NULL,
-                                     defaultTrainColor = "#3366B2",
-                                     defaultCvColor = "#46B233",
                                      mainTitle = NULL,
                                      kfoldLabel = NULL) {
     tr <- function(text, n = 1) {
@@ -114,9 +108,7 @@
             cv_y_bin <- if (!is.null(roc_data$cv_y)) as.numeric(roc_data$cv_y) else y_val_bin
 
             r_tr <- pROC::roc(y_val_bin, train_prob_bin, percent = is_pct, quiet = TRUE)
-            cols <- .getClassifierPalette(3L, pal_brewer = pal_brewer, theme = theme,
-                                          defaultTrainColor = defaultTrainColor,
-                                          defaultCvColor = defaultCvColor)
+            cols <- .getClassifierPalette(3L, pal_brewer = pal_brewer, theme = theme)
             active_cols <- c(cols[1])
             ltys <- c(1)         # Training is solid
             auc_tr_val <- as.numeric(pROC::auc(r_tr))
@@ -215,9 +207,7 @@
             # ----------------------------------------------------
             y_val <- roc_data$y
             train_prob <- roc_data$train_prob
-            cols <- .getClassifierPalette(C, pal_brewer = pal_brewer, theme = theme,
-                                          defaultTrainColor = defaultTrainColor,
-                                          defaultCvColor = defaultCvColor)
+            cols <- .getClassifierPalette(C, pal_brewer = pal_brewer, theme = theme)
             leg_labels <- c()
 
             for (c in 1:C) {
@@ -274,9 +264,7 @@
             cv_prob <- roc_data$cv_prob
             cv_y <- roc_data$cv_y
 
-            cols <- .getClassifierPalette(C, pal_brewer = pal_brewer, theme = theme,
-                                          defaultTrainColor = defaultTrainColor,
-                                          defaultCvColor = defaultCvColor)
+            cols <- .getClassifierPalette(C, pal_brewer = pal_brewer, theme = theme)
             leg_labels <- c()
             plot_title <- if (partition == "oob") tr("Combined ROC - Out-of-Bag (OOB)") else if (partition %in% c("kfold", "repeated_kfold")) tr("Combined ROC - Cross-Validation") else tr("Combined ROC - Validation")
             lty_val <- if (partition %in% c("kfold", "repeated_kfold", "oob")) 2 else 1
@@ -381,9 +369,7 @@
             title_text <- jmvcore::format(tr("ROC Analysis for {class}"), class = class_name)
 
             r_tr <- pROC::roc(y_val_bin, train_prob_bin, percent = is_pct, quiet = TRUE)
-            cols <- .getClassifierPalette(3L, pal_brewer = pal_brewer, theme = theme,
-                                          defaultTrainColor = defaultTrainColor,
-                                          defaultCvColor = defaultCvColor)
+            cols <- .getClassifierPalette(3L, pal_brewer = pal_brewer, theme = theme)
             active_cols <- c(cols[1])
             ltys <- c(1)         # Training is solid
             auc_tr_val <- as.numeric(pROC::auc(r_tr))

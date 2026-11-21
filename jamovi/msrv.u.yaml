@@ -154,6 +154,9 @@ children:
           - type: CheckBox
             name: adjCI
             enable: (showAdjCurves)
+          - type: CheckBox
+            name: adjTable
+            enable: (showAdjCurves)
 
   - type: CollapseBox
     label: Competing Risks Analysis
@@ -187,6 +190,10 @@ children:
           - type: CheckBox
             name: showFineGray
             enable: (showCompRisks)
+            children:
+              - type: CheckBox
+                name: showFgRiskTable
+                enable: (showCompRisks && showFineGray)
 
   - type: CollapseBox
     label: Time-dependent ROC Analysis

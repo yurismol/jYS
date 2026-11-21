@@ -541,7 +541,8 @@ mMLPResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "rang",
                     "partition",
                     "val_split",
-                    "cv_folds"),
+                    "cv_folds",
+                    "seed"),
                 columns=list(
                     list(
                         `name`="row_id", 
@@ -581,6 +582,7 @@ mMLPResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "partition",
                     "val_split",
                     "cv_folds",
+                    "seed",
                     "risk_cut_low",
                     "risk_cut_high"),
                 columns=list(
@@ -726,7 +728,7 @@ mMLPResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$add(jmvcore::Output$new(
                 options=options,
                 name="predProb",
-                title="Predicted Probability",
+                title="Predicted Class Probability",
                 clearWith=list(
                     "dep",
                     "covs",

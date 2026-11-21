@@ -311,3 +311,114 @@ test_that("mLR Direction 4.6: Firth citations are strictly conditional on firth 
     expect_false("firth1993" %in% refs_mult)
     expect_false("logistf" %in% refs_mult)
 })
+
+test_that("mLR Step 4: out-of-sample risk/misclassified, repeated CV AUC consistency, predProb naming, and dark forestPlot", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    if (!exists(".renderClassifierRocPlot", mode = "function")) {
+        r_roc <- list.files(c("R", "../../R", "../R"), pattern = "^classifier_roc\\.R$", full.names = TRUE)
+        if (length(r_roc) > 0) source(r_roc[1])
+    }
+    r_files <- list.files(c("R", "../../R", "../R"), pattern = "^mlr\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    set.seed(2026)
+    n <- 80
+    x1 <- c(rnorm(n / 2, -0.8, 1), rnorm(n / 2, 0.8, 1))
+    x2 <- rnorm(n)
+    df_bin <- data.frame(
+        y = factor(c(rep("Neg", n / 2), rep("Pos", n / 2)), levels = c("Neg", "Pos")),
+        x1 = x1,
+        x2 = x2
+    )
+
+    # 1. Hold-out riskTable & misclassifiedTable evaluate strictly on validation subset
+    opts_ho <- mLROptions$new(
+        dep = "y", refLevel = "Neg", covs = c("x1", "x2"),
+        factors = NULL, group = NULL, selgroup = NULL,
+        partition = "holdout", val_split = 30, seed = 42,
+        show_risk_strat = TRUE, show_misclassified = TRUE
+    )
+    opt_pc <- opts_ho$option("predClass"); opt_pc$value <- list(value = TRUE)
+    opt_pp <- opts_ho$option("predProb"); opt_pp$value <- list(value = TRUE)
+    an_ho <- mLRClass$new(options = opts_ho, data = df_bin)
+    an_ho$run()
+    res_ho <- an_ho$results
+    expect_true(res_ho$predProb$isFilled())
+
+    risk_ho <- res_ho$riskTable$asDF
+    tot_ho <- risk_ho$total[risk_ho$category == "Total"]
+    expect_equal(tot_ho, 24L)
+    expect_true("eval_scope_note" %in% names(res_ho$riskTable$notes))
+    expect_match(res_ho$riskTable$notes[["eval_scope_note"]]$note, "hold-out")
+    expect_true("eval_scope_note" %in% names(res_ho$misclassifiedTable$notes))
+    expect_true("save_scope_note" %in% names(res_ho$infoTable$notes))
+
+    # 2. Binary predProb naming vs multinomial predProb naming
+    pp_bin_priv <- res_ho$predProb$.__enclos_env__$private
+    expect_identical(pp_bin_priv$.titles, "Predicted Positive-Class Probability")
+    expect_match(pp_bin_priv$.descriptions, "Positive Class \\(Pos\\)")
+
+    # 3. Repeated K-fold CV AUC in infoTable == ROC table AUC (and has scope/AUC notes)
+    res_rkf <- mLR(
+        data = df_bin, dep = "y", refLevel = "Neg", covs = c("x1", "x2"),
+        factors = NULL, group = NULL, selgroup = NULL,
+        partition = "repeated_kfold", cv_folds = 4, cv_repeats = 3, seed = 42,
+        roc_unit = "decimal", show_roc = TRUE, show_roc_table = TRUE,
+        show_risk_strat = TRUE, show_misclassified = TRUE, showForest = TRUE
+    )
+    info_rkf <- res_rkf$infoTable$asDF
+    roc_rkf <- res_rkf$rocTable$asDF
+    cv_row_auc <- roc_rkf$auc[roc_rkf$part == "Repeated Stratified CV"]
+    expect_equal(length(cv_row_auc), 1L)
+    expect_equal(info_rkf$valAuc[1], cv_row_auc[1], tolerance = 1e-6)
+    expect_true("cv_auc_note" %in% names(res_rkf$infoTable$notes))
+    expect_match(res_rkf$riskTable$notes[["eval_scope_note"]]$note, "repeated stratified K-fold")
+
+    # 4. Multinomial repeated_kfold AUC & max-class predProb naming
+    df_multi <- data.frame(
+        y = factor(rep(c("C1", "C2", "C3"), each = 20), levels = c("C1", "C2", "C3")),
+        x1 = c(rnorm(20, -1), rnorm(20, 0), rnorm(20, 1)),
+        x2 = rnorm(60)
+    )
+    opts_multi <- mLROptions$new(
+        dep = "y", refLevel = "C1", covs = c("x1", "x2"),
+        factors = NULL, group = NULL, selgroup = NULL,
+        partition = "repeated_kfold", cv_folds = 3, cv_repeats = 2, seed = 42,
+        show_misclassified = TRUE
+    )
+    opt_m_pp <- opts_multi$option("predProb"); opt_m_pp$value <- list(value = TRUE)
+    an_multi <- mLRClass$new(options = opts_multi, data = df_multi)
+    an_multi$run()
+    res_multi <- an_multi$results
+    expect_true(res_multi$predProb$isFilled())
+    pp_multi_priv <- res_multi$predProb$.__enclos_env__$private
+    expect_identical(pp_multi_priv$.titles, "Predicted Class Probability")
+    expect_match(pp_multi_priv$.descriptions, "Max-Class")
+    expect_true("eval_scope_note" %in% names(res_multi$misclassifiedTable$notes))
+
+    # 5. Dark theme forest plot renders cleanly without warning and adapts reference line color
+    an_f <- mLROptions$new(
+        dep = "y", refLevel = "Neg", covs = c("x1", "x2"),
+        showForest = TRUE
+    )
+    an <- mLRClass$new(options = an_f, data = df_bin)
+    an$run()
+    priv <- an$.__enclos_env__$private
+    gg_def <- suppressWarnings(jmvcore:::getGGTheme("default", 1, "spss"))
+    dark_theme <- list(color = c("#FFFFFF", "#79A6EA"), fill = c("#1E1E1E", "#A6C4F1"), palette = "spss", bw = FALSE)
+    tmp_pdf <- tempfile(fileext = ".pdf")
+    grDevices::pdf(tmp_pdf, width = 6, height = 4)
+    msgs <- character()
+    ok <- tryCatch(
+        withCallingHandlers(
+            priv$.forestPlot(an$results$forestPlot, gg_def, dark_theme),
+            warning = function(w) { msgs <<- c(msgs, conditionMessage(w)); invokeRestart("muffleWarning") }
+        ),
+        finally = {
+            if (grDevices::dev.cur() > 1L) grDevices::dev.off()
+            unlink(tmp_pdf)
+        }
+    )
+    expect_true(isTRUE(ok))
+    expect_false(any(grepl("Scale for|already present|Replacing|deprecated|legend\\.position", msgs, ignore.case = TRUE)))
+})

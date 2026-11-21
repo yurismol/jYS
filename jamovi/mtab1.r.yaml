@@ -52,6 +52,7 @@ items:
       clearWith:
           - vars
           - group
+          - method
           - normAlpha
           - varEqual
       columns:
@@ -114,9 +115,12 @@ items:
           - name: comp
             title: Comparison
             type: text
+          - name: stat_name
+            title: Stat
+            type: text
           - name: stat
             title: Statistic
-            type: text
+            type: number
           - name: p_raw
             title: Raw p
             type: number

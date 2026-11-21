@@ -677,6 +677,8 @@ test_that("mSTAB works", {
         littleChange = TRUE
     )
     expect_s3_class(res_lc_notice, "mSTABResults")
+    expect_true("little_change_discrepancy_info" %in% names(res_lc_notice))
+    expect_match(res_lc_notice$get("little_change_discrepancy_info")$content, "2\\.4\\.1\\.1")
 
     # 17.7 Little change interaction with accelResult at room temperature
     res_lc_accel_change <- mSTAB_fn(
@@ -1007,5 +1009,210 @@ test_that("mSTAB Direction 4.6: conditional Arrhenius citations, updated titles,
     expect_true("waterman2005" %in% refs_arrh)
     expect_true("waterman2007" %in% refs_arrh)
 })
+
+test_that("mSTAB main plot and table clearWith lists include regulatory and factor options", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "jYS/R", "../../R", "../R"), pattern = "^mstab\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in rev(sort(r_files))) source(rf)
+
+    r_yaml_paths <- list.files(c("jamovi", "jYS/jamovi", "../../jamovi", "../jamovi"), pattern = "^mstab\\.r\\.yaml$", full.names = TRUE)
+    expect_true(length(r_yaml_paths) >= 1)
+    if (requireNamespace("yaml", quietly = TRUE)) {
+        ry <- yaml::read_yaml(r_yaml_paths[1])
+        cw_map <- setNames(lapply(ry$items, function(it) unlist(it$clearWith)), vapply(ry$items, `[[`, character(1), "name"))
+        req_reg <- c("storageCond", "accelResult", "intermedResult", "supportingData", "littleChange", "proposedShelfLife", "factors", "alphaFactor")
+        for (nm in c("stabPlot", "shelfPlot", "batchPlots", "predPlot", "multiShelfPlot")) {
+            expect_true(all(req_reg %in% cw_map[[nm]]), info = paste(nm, "missing:", paste(setdiff(req_reg, cw_map[[nm]]), collapse = ", ")))
+        }
+        expect_true(all(c("factors", "alphaFactor", "confLevel") %in% cw_map[["ratePlot"]]))
+        for (nm in c("diagPlot", "facetPlot", "poolTable", "regTable", "coefTable", "diagTable")) {
+            expect_true(all(c("factors", "alphaFactor") %in% cw_map[[nm]]), info = nm)
+        }
+    }
+
+    # Verify supportingData toggle updates stabPlot and shelfPlot state
+    df_sd <- data.frame(
+        Batch = factor(rep(c("B1", "B2", "B3"), each = 4)),
+        Month = rep(c(0, 3, 6, 12), 3),
+        Assay = c(100.1, 99.7, 99.65, 99.15, 100.0, 99.95, 99.6, 99.35, 99.85, 99.75, 99.4, 99.15)
+    )
+    res_with_sd <- mSTAB(
+        data = df_sd, dep = "Assay", time = "Month", batch = "Batch",
+        specType = "lower", lsl = 90, storageCond = "room",
+        accelResult = "no_change", supportingData = TRUE,
+        showStabPlot = TRUE, showShelfPlot = TRUE
+    )
+    res_no_sd <- mSTAB(
+        data = df_sd, dep = "Assay", time = "Month", batch = "Batch",
+        specType = "lower", lsl = 90, storageCond = "room",
+        accelResult = "no_change", supportingData = FALSE,
+        showStabPlot = TRUE, showShelfPlot = TRUE
+    )
+    expect_equal(res_with_sd$stabPlot$state$ov_ich, 24)
+    expect_equal(res_no_sd$stabPlot$state$ov_ich, 12)
+    expect_equal(res_with_sd$shelfPlot$state$ov_ich, 24)
+    expect_equal(res_no_sd$shelfPlot$state$ov_ich, 12)
+})
+
+test_that("mSTAB Step 3: ICH Q1E sections, verdicts, littleChange branches, multifactor Step 1 p=NA / Step 4, .init() regTable, and YAMLs", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R", "jYS/R"), pattern = "^mstab\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    df_12 <- data.frame(
+        Batch = factor(rep(c("B1", "B2", "B3"), each = 4)),
+        Month = rep(c(0, 3, 6, 12), 3),
+        Assay = c(100.1, 99.8, 99.6, 99.2, 100.0, 99.9, 99.7, 99.3, 99.9, 99.7, 99.5, 99.1)
+    )
+
+    # 1. Frozen storage uses Section 2.5.2 (not 2.6) everywhere
+    res_frz <- mSTAB(
+        data = df_12, dep = "Assay", time = "Month", batch = "Batch",
+        specType = "lower", lsl = 90, storageCond = "frozen",
+        accelResult = "not_tested", supportingData = FALSE, showRegTable = TRUE
+    )
+    reg_frz <- res_frz$regTable$asDF
+    expect_false(any(grepl("2\\.6", reg_frz$guideline)))
+    expect_true(all(grepl("2\\.5\\.2", reg_frz$guideline[reg_frz$param %in% c("Intended Storage Condition", "Intermediate Testing Outcome", "Relevant Supporting Data", "Long-term Data Variability")])))
+
+    # 2. Refrigerated littleChange notice cites Section 2.5.1.1
+    df_steep_ref <- data.frame(
+        Batch = factor(rep(c("B1", "B2"), each = 4)),
+        Month = rep(c(0, 3, 6, 12), 2),
+        Assay = c(100, 98, 96, 94, 100.2, 98.1, 96.2, 94.1)
+    )
+    res_ref_lc <- mSTAB(
+        data = df_steep_ref, dep = "Assay", time = "Month", batch = "Batch",
+        specType = "lower", lsl = 80, storageCond = "refrigerated",
+        accelResult = "no_change", littleChange = TRUE
+    )
+    expect_true("little_change_discrepancy_info" %in% names(res_ref_lc))
+    expect_match(res_ref_lc$get("little_change_discrepancy_info")$content, "2\\.5\\.1\\.1")
+
+    # 3. Supporting-data verdict: shown only when supporting data closes target gap, with branch section ref
+    res_gap_too_far <- mSTAB(
+        data = df_12, dep = "Assay", time = "Month", batch = "Batch",
+        specType = "lower", lsl = 80, storageCond = "room",
+        accelResult = "no_change", supportingData = FALSE, proposedShelfLife = 30, showRegTable = TRUE
+    )
+    verdict_30 <- res_gap_too_far$regTable$asDF$value[res_gap_too_far$regTable$asDF$param == "Proposed / Target Shelf Life"]
+    expect_false(grepl("Supporting data required", verdict_30))
+    expect_match(verdict_30, "exceeds regulatory ceiling")
+
+    res_gap_close_room <- mSTAB(
+        data = df_12, dep = "Assay", time = "Month", batch = "Batch",
+        specType = "lower", lsl = 80, storageCond = "room",
+        accelResult = "no_change", supportingData = FALSE, proposedShelfLife = 20, showRegTable = TRUE
+    )
+    verdict_20 <- res_gap_close_room$regTable$asDF$value[res_gap_close_room$regTable$asDF$param == "Proposed / Target Shelf Life"]
+    expect_match(verdict_20, "Supporting data required")
+    expect_match(verdict_20, "Section 2\\.4\\.1\\.2")
+
+    res_gap_close_ref <- mSTAB(
+        data = df_12, dep = "Assay", time = "Month", batch = "Batch",
+        specType = "lower", lsl = 80, storageCond = "refrigerated",
+        accelResult = "no_change", supportingData = FALSE, proposedShelfLife = 16, showRegTable = TRUE
+    )
+    verdict_16 <- res_gap_close_ref$regTable$asDF$value[res_gap_close_ref$regTable$asDF$param == "Proposed / Target Shelf Life"]
+    expect_match(verdict_16, "Supporting data required")
+    expect_match(verdict_16, "Section 2\\.5\\.1\\.1")
+
+    # 4. littleChange with accel = not_tested (room) and accel = change_observed + intermed = no_change
+    res_lc_nt <- mSTAB(
+        data = df_12, dep = "Assay", time = "Month", batch = "Batch",
+        specType = "lower", lsl = 80, storageCond = "room",
+        accelResult = "not_tested", supportingData = FALSE, littleChange = TRUE, showRegTable = TRUE
+    )
+    ceil_nt <- res_lc_nt$regTable$asDF$value[res_lc_nt$regTable$asDF$param == "Extrapolation Ceiling"]
+    expect_match(ceil_nt, "^12 months")
+
+    res_lc_int <- mSTAB(
+        data = df_12, dep = "Assay", time = "Month", batch = "Batch",
+        specType = "lower", lsl = 80, storageCond = "room",
+        accelResult = "change_observed", intermedResult = "no_change",
+        supportingData = TRUE, littleChange = TRUE, showRegTable = TRUE
+    )
+    ceil_int <- res_lc_int$regTable$asDF$value[res_lc_int$regTable$asDF$param == "Extrapolation Ceiling"]
+    expect_match(ceil_int, "^18 months \\(min\\(1\\.5Y, Y \\+ 6 mo\\)\\)")
+
+    # 5. Room temp + change_refrig_early handles intermediate check and clear display without 'not conducted'
+    res_rm_3m <- mSTAB(
+        data = df_12, dep = "Assay", time = "Month", batch = "Batch",
+        specType = "lower", lsl = 80, storageCond = "room",
+        accelResult = "change_refrig_early", intermedResult = "not_applicable", showRegTable = TRUE
+    )
+    expect_true("room_refrig_3m_info" %in% names(res_rm_3m))
+    expect_true("intermed_missing_warn" %in% names(res_rm_3m))
+    acc_val_3m <- res_rm_3m$regTable$asDF$value[res_rm_3m$regTable$asDF$param == "Accelerated Testing Outcome"]
+    expect_false(grepl("not conducted", acc_val_3m, ignore.case = TRUE))
+
+    # 6. Multifactor automatic mode where only Step 4 (Factor Intercepts) is significant -> Model 2 + adopted_model note
+    set.seed(707)
+    df_s4 <- expand.grid(
+        Pkg = c("Blister", "Bottle"),
+        Batch = c("B1", "B2", "B3"),
+        Month = c(0, 6, 12, 18, 24)
+    )
+    df_s4$Assay <- 100 - 0.15 * df_s4$Month - ifelse(df_s4$Pkg == "Bottle", 4.0, 0.0) + rnorm(nrow(df_s4), 0, 0.25)
+    res_s4 <- mSTAB(
+        data = df_s4, dep = "Assay", time = "Month", batch = "Batch", factors = "Pkg",
+        specType = "lower", lsl = 85, showPoolTable = TRUE
+    )
+    pool_s4 <- res_s4$poolTable$asDF
+    expect_match(pool_s4$decision[grepl("Step 1", pool_s4$step)], "Proceed to Step 2")
+    expect_match(pool_s4$decision[grepl("Step 2", pool_s4$step)], "Proceed to Step 3")
+    expect_match(pool_s4$decision[grepl("Step 3", pool_s4$step)], "Proceed to Step 4")
+    expect_match(pool_s4$decision[grepl("Step 4", pool_s4$step)], "Adopt Model 2")
+    expect_true("adopted_model" %in% names(res_s4$poolTable$notes))
+    expect_match(res_s4$poolTable$notes[["adopted_model"]]$note, "Model 2")
+
+    # 7. Multifactor with Step 1 p = NA (df_full = 0): Steps 2-4 must say Not tested (never Adopt Model 3) + adopted_model note
+    set.seed(808)
+    df_s1na <- expand.grid(
+        Pkg = c("Blister", "Bottle"),
+        Batch = c("B1", "B2", "B3"),
+        Month = c(0, 12)
+    )
+    df_s1na$Assay <- 100 - 0.2 * df_s1na$Month + rnorm(nrow(df_s1na), 0, 0.2)
+    res_s1na <- mSTAB(
+        data = df_s1na, dep = "Assay", time = "Month", batch = "Batch", factors = "Pkg",
+        specType = "lower", lsl = 85, showPoolTable = TRUE
+    )
+    pool_na <- res_s1na$poolTable$asDF
+    expect_match(pool_na$decision[grepl("Step 1", pool_na$step)], "Cannot evaluate slopes")
+    for (st_pat in c("Step 2", "Step 3", "Step 4")) {
+        dec_st <- pool_na$decision[grepl(st_pat, pool_na$step)]
+        expect_match(dec_st, "Not tested \\(Step 1 could not be evaluated\\)")
+        expect_false(grepl("Adopt", dec_st))
+        expect_true(is.na(pool_na$p[grepl(st_pat, pool_na$step)]))
+    }
+    expect_true("adopted_model" %in% names(res_s1na$poolTable$notes))
+    expect_match(res_s1na$poolTable$notes[["adopted_model"]]$note, "Model 1")
+
+    # 8. .init() pre-populates regTable fixed rows and .run() updates them in-place
+    an_init <- mSTABClass$new(
+        options = mSTABOptions$new(dep = "Assay", time = "Month", batch = "Batch", lsl = 90, showRegTable = TRUE),
+        data = df_12
+    )
+    an_init$init()
+    expect_equal(an_init$results$regTable$rowCount, 10L)
+    keys_before <- an_init$results$regTable$rowKeys
+    an_init$run(noThrow = FALSE)
+    expect_identical(an_init$results$regTable$rowKeys, keys_before)
+    expect_match(an_init$results$regTable$asDF$value[1], "Room Temperature")
+
+    # 9. Verify YAMLs for supportingData default=false, intermedResult enable, regTable clearWith
+    a_yaml <- yaml::yaml.load_file(if (file.exists("jamovi/mstab.a.yaml")) "jamovi/mstab.a.yaml" else "../../jamovi/mstab.a.yaml")
+    opts_by_name <- setNames(a_yaml$options, vapply(a_yaml$options, `[[`, "", "name"))
+    expect_identical(opts_by_name$supportingData$default, FALSE)
+
+    u_yaml_txt <- paste(readLines(if (file.exists("jamovi/mstab.u.yaml")) "jamovi/mstab.u.yaml" else "../../jamovi/mstab.u.yaml", encoding = "UTF-8"), collapse = "\n")
+    expect_match(u_yaml_txt, "name:\\s*intermedResult\\s*\\n\\s*enable:\\s*\\(storageCond:room && \\(accelResult:change_observed \\|\\| accelResult:change_refrig_early\\)\\)", perl = TRUE)
+
+    r_yaml <- yaml::yaml.load_file(if (file.exists("jamovi/mstab.r.yaml")) "jamovi/mstab.r.yaml" else "../../jamovi/mstab.r.yaml")
+    items_by_name <- setNames(r_yaml$items, vapply(r_yaml$items, `[[`, "", "name"))
+    expect_true("accelCondition" %in% unlist(items_by_name$regTable$clearWith))
+})
+
 
 

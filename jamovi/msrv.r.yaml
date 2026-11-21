@@ -319,6 +319,9 @@ items:
           - tstart
           - status
           - statusEvent
+          - compEvent
+          - compCensor
+          - showCompRisks
           - group
           - covariates
           - subjectId
@@ -334,12 +337,52 @@ items:
           - name: events
             title: Events
             type: integer
+          - name: cif
+            title: Adjusted CIF (τ)
+            type: number
+            visible: false
           - name: median
             title: Adjusted Median Survival
             type: number
           - name: rmst
             title: Adjusted RMST
             type: number
+
+      - name: adjRiskTable
+        title: Adjusted Curves Risk Table (Observed)
+        type: Table
+        visible: (showAdjCurves && adjTable && ((!is.null(adjExposure)) || (!is.null(group))))
+        clearWith:
+          - elapsed
+          - tstart
+          - status
+          - statusEvent
+          - compEvent
+          - compCensor
+          - showCompRisks
+          - group
+          - covariates
+          - subjectId
+          - adjExposure
+          - adjTable
+          - kmMaxTime
+        columns:
+          - name: group
+            title: Exposure Group
+            type: text
+          - name: time
+            title: Time
+            type: number
+          - name: nAtRisk
+            title: N at Risk
+            type: integer
+          - name: nEvent
+            title: N Events
+            type: integer
+          - name: nCompEvent
+            title: Competing Events
+            type: integer
+            visible: false
 
       - name: adjPlot
         title: Adjusted Survival Curves (Direct / G-computation)
@@ -353,6 +396,9 @@ items:
           - tstart
           - status
           - statusEvent
+          - compEvent
+          - compCensor
+          - showCompRisks
           - group
           - covariates
           - subjectId
@@ -495,6 +541,39 @@ items:
           - name: shrUpper
             title: Upper 95% CI
             type: number
+
+      - name: fgRiskTable
+        title: Fine-Gray Risk Table (Observed)
+        type: Table
+        visible: (showCompRisks && showFineGray && showFgRiskTable && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))
+        clearWith:
+          - elapsed
+          - tstart
+          - status
+          - statusEvent
+          - compEvent
+          - compCensor
+          - group
+          - covariates
+          - subjectId
+          - kmMaxTime
+          - showFgRiskTable
+        columns:
+          - name: group
+            title: Group
+            type: text
+          - name: time
+            title: Time
+            type: number
+          - name: nAtRisk
+            title: N at Risk
+            type: integer
+          - name: nEvent
+            title: Target Events
+            type: integer
+          - name: nCompEvent
+            title: Competing Events
+            type: integer
 
   - name: rocSection
     title: Time-dependent ROC Analysis

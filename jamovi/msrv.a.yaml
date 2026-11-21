@@ -178,6 +178,11 @@ options:
       type: Bool
       default: false
 
+    - name: adjTable
+      title: Risk table
+      type: Bool
+      default: true
+
     - name: showTimeDepEffects
       title: Time-varying effects (time-varying coefficients)
       type: Bool
@@ -232,6 +237,11 @@ options:
       title: Fine-Gray subdistribution hazard model
       type: Bool
       default: false
+
+    - name: showFgRiskTable
+      title: Fine-Gray risk table
+      type: Bool
+      default: true
 
     - name: showRoc
       title: Time-dependent ROC analysis

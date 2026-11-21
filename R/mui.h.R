@@ -460,7 +460,6 @@ mUIResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     width=500,
                     height=500,
                     renderFun=".plotROC",
-                    requiresData=TRUE,
                     clearWith=list(
                         "ref",
                         "refval",

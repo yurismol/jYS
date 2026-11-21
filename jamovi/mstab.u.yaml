@@ -247,7 +247,9 @@ children:
         name: accelResult
       - type: ComboBox
         name: intermedResult
-        enable: (storageCond:room && accelResult:change_observed)
+        enable: >-
+          (storageCond:room && (accelResult:change_observed ||
+          accelResult:change_refrig_early))
       - type: CheckBox
         name: supportingData
       - type: CheckBox

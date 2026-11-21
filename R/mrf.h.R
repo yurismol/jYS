@@ -779,7 +779,7 @@ mRFResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$add(jmvcore::Output$new(
                 options=options,
                 name="predProb",
-                title="Predicted Probability",
+                title="Predicted Class Probability",
                 clearWith=list(
                     "dep",
                     "covs",

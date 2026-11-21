@@ -48,10 +48,9 @@ children:
     children:
       - type: CheckBox
         name: showPval
-        children:
-          - type: CheckBox
-            name: flag
-            enable: (showPval)
+      - type: CheckBox
+        name: flag
+        enable: (showPval || !padjust:none || (group && showPostHoc))
       - type: CheckBox
         name: showTestName
       - type: CheckBox
@@ -66,6 +65,7 @@ children:
         name: ordTest
       - type: ComboBox
         name: varEqual
+        enable: (!method:nonparam)
       - type: TextBox
         name: normAlpha
         format: number

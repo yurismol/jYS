@@ -448,7 +448,7 @@ options:
     - name: supportingData
       title: Relevant supporting data available (pilot batches, packaging)
       type: Bool
-      default: true
+      default: false
 
     - name: littleChange
       title: Long-term data show little or no change and little variability

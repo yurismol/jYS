@@ -110,3 +110,9 @@ test_that("mDCA Direction 4.3: palBrewer defaults to 'none' and plots honor dark
         }
     }
 })
+
+test_that("mDCA Step 4: Treat All and calibration reference line derive from theme foreground instead of #7F8C8D", {
+    r_dca <- list.files(c("R", "../../R", "../R", "jYS/R"), pattern = "^mdca\\.b\\.R$", full.names = TRUE)
+    txt <- paste(readLines(r_dca[1], warn = FALSE), collapse = "\n")
+    expect_false(grepl("#7F8C8D", txt, fixed = TRUE))
+})

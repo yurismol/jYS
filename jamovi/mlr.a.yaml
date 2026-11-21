@@ -257,6 +257,6 @@ options:
       type: Output
 
     - name: predProb
-      title: Predicted Probability
+      title: Predicted Probability (P(pos) / Max Class)
       type: Output
 ...

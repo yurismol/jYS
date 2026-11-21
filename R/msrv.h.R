@@ -29,6 +29,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             showAdjCurves = FALSE,
             adjExposure = NULL,
             adjCI = FALSE,
+            adjTable = TRUE,
             showTimeDepEffects = FALSE,
             timeDepFunc = "log",
             showCompRisks = FALSE,
@@ -39,6 +40,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             cifCI = FALSE,
             showGrayTest = TRUE,
             showFineGray = FALSE,
+            showFgRiskTable = TRUE,
             showRoc = FALSE,
             rocPredictors = NULL,
             rocTime = 12,
@@ -196,6 +198,10 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 "adjCI",
                 adjCI,
                 default=FALSE)
+            private$..adjTable <- jmvcore::OptionBool$new(
+                "adjTable",
+                adjTable,
+                default=TRUE)
             private$..showTimeDepEffects <- jmvcore::OptionBool$new(
                 "showTimeDepEffects",
                 showTimeDepEffects,
@@ -239,6 +245,10 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 "showFineGray",
                 showFineGray,
                 default=FALSE)
+            private$..showFgRiskTable <- jmvcore::OptionBool$new(
+                "showFgRiskTable",
+                showFgRiskTable,
+                default=TRUE)
             private$..showRoc <- jmvcore::OptionBool$new(
                 "showRoc",
                 showRoc,
@@ -306,6 +316,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..showAdjCurves)
             self$.addOption(private$..adjExposure)
             self$.addOption(private$..adjCI)
+            self$.addOption(private$..adjTable)
             self$.addOption(private$..showTimeDepEffects)
             self$.addOption(private$..timeDepFunc)
             self$.addOption(private$..showCompRisks)
@@ -316,6 +327,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..cifCI)
             self$.addOption(private$..showGrayTest)
             self$.addOption(private$..showFineGray)
+            self$.addOption(private$..showFgRiskTable)
             self$.addOption(private$..showRoc)
             self$.addOption(private$..rocPredictors)
             self$.addOption(private$..rocTime)
@@ -348,6 +360,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         showAdjCurves = function() private$..showAdjCurves$value,
         adjExposure = function() private$..adjExposure$value,
         adjCI = function() private$..adjCI$value,
+        adjTable = function() private$..adjTable$value,
         showTimeDepEffects = function() private$..showTimeDepEffects$value,
         timeDepFunc = function() private$..timeDepFunc$value,
         showCompRisks = function() private$..showCompRisks$value,
@@ -358,6 +371,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         cifCI = function() private$..cifCI$value,
         showGrayTest = function() private$..showGrayTest$value,
         showFineGray = function() private$..showFineGray$value,
+        showFgRiskTable = function() private$..showFgRiskTable$value,
         showRoc = function() private$..showRoc$value,
         rocPredictors = function() private$..rocPredictors$value,
         rocTime = function() private$..rocTime$value,
@@ -389,6 +403,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..showAdjCurves = NA,
         ..adjExposure = NA,
         ..adjCI = NA,
+        ..adjTable = NA,
         ..showTimeDepEffects = NA,
         ..timeDepFunc = NA,
         ..showCompRisks = NA,
@@ -399,6 +414,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..cifCI = NA,
         ..showGrayTest = NA,
         ..showFineGray = NA,
+        ..showFgRiskTable = NA,
         ..showRoc = NA,
         ..rocPredictors = NA,
         ..rocTime = NA,
@@ -793,6 +809,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 inherit = jmvcore::Group,
                 active = list(
                     adjSummaryTable = function() private$.items[["adjSummaryTable"]],
+                    adjRiskTable = function() private$.items[["adjRiskTable"]],
                     adjPlot = function() private$.items[["adjPlot"]]),
                 private = list(),
                 public=list(
@@ -814,6 +831,9 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "tstart",
                                 "status",
                                 "statusEvent",
+                                "compEvent",
+                                "compCensor",
+                                "showCompRisks",
                                 "group",
                                 "covariates",
                                 "subjectId",
@@ -833,6 +853,11 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                     `title`="Events", 
                                     `type`="integer"),
                                 list(
+                                    `name`="cif", 
+                                    `title`="Adjusted CIF (\u03C4)", 
+                                    `type`="number", 
+                                    `visible`=FALSE),
+                                list(
                                     `name`="median", 
                                     `title`="Adjusted Median Survival", 
                                     `type`="number"),
@@ -840,6 +865,47 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                     `name`="rmst", 
                                     `title`="Adjusted RMST", 
                                     `type`="number"))))
+                        self$add(jmvcore::Table$new(
+                            options=options,
+                            name="adjRiskTable",
+                            title="Adjusted Curves Risk Table (Observed)",
+                            visible="(showAdjCurves && adjTable && ((!is.null(adjExposure)) || (!is.null(group))))",
+                            clearWith=list(
+                                "elapsed",
+                                "tstart",
+                                "status",
+                                "statusEvent",
+                                "compEvent",
+                                "compCensor",
+                                "showCompRisks",
+                                "group",
+                                "covariates",
+                                "subjectId",
+                                "adjExposure",
+                                "adjTable",
+                                "kmMaxTime"),
+                            columns=list(
+                                list(
+                                    `name`="group", 
+                                    `title`="Exposure Group", 
+                                    `type`="text"),
+                                list(
+                                    `name`="time", 
+                                    `title`="Time", 
+                                    `type`="number"),
+                                list(
+                                    `name`="nAtRisk", 
+                                    `title`="N at Risk", 
+                                    `type`="integer"),
+                                list(
+                                    `name`="nEvent", 
+                                    `title`="N Events", 
+                                    `type`="integer"),
+                                list(
+                                    `name`="nCompEvent", 
+                                    `title`="Competing Events", 
+                                    `type`="integer", 
+                                    `visible`=FALSE))))
                         self$add(jmvcore::Image$new(
                             options=options,
                             name="adjPlot",
@@ -853,6 +919,9 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "tstart",
                                 "status",
                                 "statusEvent",
+                                "compEvent",
+                                "compCensor",
+                                "showCompRisks",
                                 "group",
                                 "covariates",
                                 "subjectId",
@@ -865,7 +934,8 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     cifSummaryTable = function() private$.items[["cifSummaryTable"]],
                     cifPlot = function() private$.items[["cifPlot"]],
                     grayTestTable = function() private$.items[["grayTestTable"]],
-                    fineGrayTable = function() private$.items[["fineGrayTable"]]),
+                    fineGrayTable = function() private$.items[["fineGrayTable"]],
+                    fgRiskTable = function() private$.items[["fgRiskTable"]]),
                 private = list(),
                 public=list(
                     initialize=function(options) {
@@ -1030,7 +1100,45 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 list(
                                     `name`="shrUpper", 
                                     `title`="Upper 95% CI", 
-                                    `type`="number"))))}))$new(options=options))
+                                    `type`="number"))))
+                        self$add(jmvcore::Table$new(
+                            options=options,
+                            name="fgRiskTable",
+                            title="Fine-Gray Risk Table (Observed)",
+                            visible="(showCompRisks && showFineGray && showFgRiskTable && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))",
+                            clearWith=list(
+                                "elapsed",
+                                "tstart",
+                                "status",
+                                "statusEvent",
+                                "compEvent",
+                                "compCensor",
+                                "group",
+                                "covariates",
+                                "subjectId",
+                                "kmMaxTime",
+                                "showFgRiskTable"),
+                            columns=list(
+                                list(
+                                    `name`="group", 
+                                    `title`="Group", 
+                                    `type`="text"),
+                                list(
+                                    `name`="time", 
+                                    `title`="Time", 
+                                    `type`="number"),
+                                list(
+                                    `name`="nAtRisk", 
+                                    `title`="N at Risk", 
+                                    `type`="integer"),
+                                list(
+                                    `name`="nEvent", 
+                                    `title`="Target Events", 
+                                    `type`="integer"),
+                                list(
+                                    `name`="nCompEvent", 
+                                    `title`="Competing Events", 
+                                    `type`="integer"))))}))$new(options=options))
             self$add(R6::R6Class(
                 inherit = jmvcore::Group,
                 active = list(
@@ -1163,6 +1271,7 @@ mSRVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param showAdjCurves .
 #' @param adjExposure .
 #' @param adjCI .
+#' @param adjTable .
 #' @param showTimeDepEffects .
 #' @param timeDepFunc .
 #' @param showCompRisks .
@@ -1173,6 +1282,7 @@ mSRVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param cifCI .
 #' @param showGrayTest .
 #' @param showFineGray .
+#' @param showFgRiskTable .
 #' @param showRoc .
 #' @param rocPredictors .
 #' @param rocTime .
@@ -1193,11 +1303,13 @@ mSRVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #'   \code{results$coxSection$coxAssumpTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$coxSection$schoenfeldPlots} \tab \tab \tab \tab \tab an array \cr
 #'   \code{results$adjSection$adjSummaryTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$adjSection$adjRiskTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$adjSection$adjPlot} \tab \tab \tab \tab \tab an image \cr
 #'   \code{results$compRisksSection$cifSummaryTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$compRisksSection$cifPlot} \tab \tab \tab \tab \tab an image \cr
 #'   \code{results$compRisksSection$grayTestTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$compRisksSection$fineGrayTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$compRisksSection$fgRiskTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$rocSection$rocTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$rocSection$rocPlot} \tab \tab \tab \tab \tab an image \cr
 #' }
@@ -1234,6 +1346,7 @@ mSRV <- function(
     showAdjCurves = FALSE,
     adjExposure,
     adjCI = FALSE,
+    adjTable = TRUE,
     showTimeDepEffects = FALSE,
     timeDepFunc = "log",
     showCompRisks = FALSE,
@@ -1244,6 +1357,7 @@ mSRV <- function(
     cifCI = FALSE,
     showGrayTest = TRUE,
     showFineGray = FALSE,
+    showFgRiskTable = TRUE,
     showRoc = FALSE,
     rocPredictors,
     rocTime = 12,
@@ -1304,6 +1418,7 @@ mSRV <- function(
         showAdjCurves = showAdjCurves,
         adjExposure = adjExposure,
         adjCI = adjCI,
+        adjTable = adjTable,
         showTimeDepEffects = showTimeDepEffects,
         timeDepFunc = timeDepFunc,
         showCompRisks = showCompRisks,
@@ -1314,6 +1429,7 @@ mSRV <- function(
         cifCI = cifCI,
         showGrayTest = showGrayTest,
         showFineGray = showFineGray,
+        showFgRiskTable = showFgRiskTable,
         showRoc = showRoc,
         rocPredictors = rocPredictors,
         rocTime = rocTime,

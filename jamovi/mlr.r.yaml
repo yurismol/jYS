@@ -21,6 +21,7 @@ items:
           - val_split
           - cv_folds
           - cv_repeats
+          - seed
           - group
           - selgroup
       columns:
@@ -147,6 +148,7 @@ items:
           - val_split
           - cv_folds
           - cv_repeats
+          - seed
           - group
           - selgroup
           - show_roc_cut
@@ -218,6 +220,7 @@ items:
           - val_split
           - cv_folds
           - cv_repeats
+          - seed
           - group
           - selgroup
           - risk_cut_low
@@ -258,6 +261,7 @@ items:
           - val_split
           - cv_folds
           - cv_repeats
+          - seed
           - group
           - selgroup
       columns:
@@ -299,7 +303,7 @@ items:
           - selgroup
 
     - name: predProb
-      title: Predicted Probability
+      title: Predicted Probability (P(pos) / Max Class)
       type: Output
       clearWith:
           - dep
