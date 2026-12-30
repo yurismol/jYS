@@ -18,6 +18,7 @@ mDCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             showWindowTable = TRUE,
             showDcaPlot = TRUE,
             showAvoidedPlot = TRUE,
+            showImpactPlot = FALSE,
             showCalTable = TRUE,
             showCalPlot = FALSE,
             calBins = 10,
@@ -97,6 +98,10 @@ mDCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 "showAvoidedPlot",
                 showAvoidedPlot,
                 default=TRUE)
+            private$..showImpactPlot <- jmvcore::OptionBool$new(
+                "showImpactPlot",
+                showImpactPlot,
+                default=FALSE)
             private$..showCalTable <- jmvcore::OptionBool$new(
                 "showCalTable",
                 showCalTable,
@@ -140,6 +145,7 @@ mDCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..showWindowTable)
             self$.addOption(private$..showDcaPlot)
             self$.addOption(private$..showAvoidedPlot)
+            self$.addOption(private$..showImpactPlot)
             self$.addOption(private$..showCalTable)
             self$.addOption(private$..showCalPlot)
             self$.addOption(private$..calBins)
@@ -159,6 +165,7 @@ mDCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         showWindowTable = function() private$..showWindowTable$value,
         showDcaPlot = function() private$..showDcaPlot$value,
         showAvoidedPlot = function() private$..showAvoidedPlot$value,
+        showImpactPlot = function() private$..showImpactPlot$value,
         showCalTable = function() private$..showCalTable$value,
         showCalPlot = function() private$..showCalPlot$value,
         calBins = function() private$..calBins$value,
@@ -177,6 +184,7 @@ mDCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..showWindowTable = NA,
         ..showDcaPlot = NA,
         ..showAvoidedPlot = NA,
+        ..showImpactPlot = NA,
         ..showCalTable = NA,
         ..showCalPlot = NA,
         ..calBins = NA,
@@ -193,6 +201,7 @@ mDCAResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         windowTable = function() private$.items[["windowTable"]],
         dcaPlot = function() private$.items[["dcaPlot"]],
         avoidedPlot = function() private$.items[["avoidedPlot"]],
+        impactPlot = function() private$.items[["impactPlot"]],
         calTable = function() private$.items[["calTable"]],
         calPlot = function() private$.items[["calPlot"]]),
     private = list(),
@@ -254,6 +263,11 @@ mDCAResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     list(
                         `name`="max_nb", 
                         `title`="Max Net Benefit", 
+                        `type`="number", 
+                        `format`="zto"),
+                    list(
+                        `name`="cnb", 
+                        `title`="Continuous NB", 
                         `type`="number", 
                         `format`="zto"),
                     list(
@@ -337,6 +351,27 @@ mDCAResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "threshMax",
                     "threshStep",
                     "harm",
+                    "recalibrate",
+                    "palBrewer")))
+            self$add(jmvcore::Image$new(
+                options=options,
+                name="impactPlot",
+                title="Clinical Impact Curve (per 1,000 patients)",
+                visible="(showImpactPlot)",
+                width=650,
+                height=450,
+                renderFun=".impactPlot",
+                requiresData=FALSE,
+                refs=list(
+                    "kerr2016"),
+                clearWith=list(
+                    "dep",
+                    "targetLevel",
+                    "probs",
+                    "scores",
+                    "threshMin",
+                    "threshMax",
+                    "threshStep",
                     "recalibrate",
                     "palBrewer")))
             self$add(jmvcore::Table$new(
@@ -435,6 +470,7 @@ mDCABase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param showWindowTable .
 #' @param showDcaPlot .
 #' @param showAvoidedPlot .
+#' @param showImpactPlot .
 #' @param showCalTable .
 #' @param showCalPlot .
 #' @param calBins .
@@ -447,6 +483,7 @@ mDCABase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #'   \code{results$windowTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$dcaPlot} \tab \tab \tab \tab \tab an image \cr
 #'   \code{results$avoidedPlot} \tab \tab \tab \tab \tab an image \cr
+#'   \code{results$impactPlot} \tab \tab \tab \tab \tab an image \cr
 #'   \code{results$calTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$calPlot} \tab \tab \tab \tab \tab an image \cr
 #' }
@@ -472,6 +509,7 @@ mDCA <- function(
     showWindowTable = TRUE,
     showDcaPlot = TRUE,
     showAvoidedPlot = TRUE,
+    showImpactPlot = FALSE,
     showCalTable = TRUE,
     showCalPlot = FALSE,
     calBins = 10,
@@ -506,6 +544,7 @@ mDCA <- function(
         showWindowTable = showWindowTable,
         showDcaPlot = showDcaPlot,
         showAvoidedPlot = showAvoidedPlot,
+        showImpactPlot = showImpactPlot,
         showCalTable = showCalTable,
         showCalPlot = showCalPlot,
         calBins = calBins,

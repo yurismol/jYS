@@ -207,4 +207,14 @@ options:
       title: "Power by Effect Size and Alpha Curve"
       type: Bool
       default: false
+
+    - name: show_interpretation
+      title: "Result Interpretation & Option Guide"
+      type: Bool
+      default: true
+
+    - name: show_methodology
+      title: "Methodological Rationale & Assumptions"
+      type: Bool
+      default: true
 ...

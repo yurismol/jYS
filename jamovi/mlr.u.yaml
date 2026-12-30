@@ -26,6 +26,13 @@ children:
             name: covs
             isTarget: true
       - type: TargetLayoutBox
+        label: Restricted Cubic Splines (RCS)
+        children:
+          - type: VariablesListBox
+            name: rcsVars
+            isTarget: true
+            height: small
+      - type: TargetLayoutBox
         label: Factors (Categorical Predictors)
         children:
           - type: VariablesListBox
@@ -161,6 +168,63 @@ children:
             type: ComboBox
             label: Brewer's qualitative palette
             enable: (show_roc)
+  - type: CollapseBox
+    label: Restricted Cubic Splines (RCS)
+    collapsed: true
+    children:
+      - name: rcsKnots
+        type: ComboBox
+        label: Number of Knots
+      - name: rcsRef
+        type: ComboBox
+        label: Reference Value
+      - name: rcsRefValue
+        type: TextBox
+        label: Custom Reference Value(s)
+        format: string
+        enable: (rcsRef:custom)
+      - name: showRcsPlot
+        type: CheckBox
+        label: Dose-Response Plot(s) (OR)
+        children:
+          - name: rcsXRange
+            type: ComboBox
+            label: Predictor X-Axis Range
+            enable: (showRcsPlot)
+          - name: rcsXMin
+            type: TextBox
+            label: X-Axis Minimum
+            format: string
+            enable: (showRcsPlot && rcsXRange:custom)
+          - name: rcsXMax
+            type: TextBox
+            label: X-Axis Maximum
+            format: string
+            enable: (showRcsPlot && rcsXRange:custom)
+          - name: rcsYLimit
+            type: CheckBox
+            label: Limit Y-Axis Range (OR)
+            enable: (showRcsPlot)
+            children:
+              - name: rcsYMin
+                type: TextBox
+                label: Y-Axis Minimum
+                format: number
+                enable: (showRcsPlot && rcsYLimit)
+              - name: rcsYMax
+                type: TextBox
+                label: Y-Axis Maximum
+                format: number
+                enable: (showRcsPlot && rcsYLimit)
+          - name: rcsLogY
+            type: CheckBox
+            label: Logarithmic Y-Axis
+            enable: (showRcsPlot)
+          - name: rcsShowRug
+            type: CheckBox
+            label: Show Rug Plot
+            enable: (showRcsPlot)
+
   - type: CollapseBox
     label: Save
     collapsed: true

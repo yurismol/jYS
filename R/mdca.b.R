@@ -117,7 +117,13 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             t_step <- self$options$threshStep
             harm <- self$options$harm
 
+            if (t_min >= t_max) {
+                jmvcore::reject(.("Minimum threshold must be strictly less than maximum threshold."))
+            }
             thresholds <- seq(t_min, t_max, by=t_step)
+            if (length(thresholds) < 2L) {
+                thresholds <- c(t_min, t_max)
+            }
             n_thresh <- length(thresholds)
 
             # Calculate Net Benefit for each threshold
@@ -126,6 +132,8 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             odds <- thresholds / (1 - thresholds)
             nb_treat_all <- prevalence - (1 - prevalence) * odds - harm
             nb_treat_none <- rep(0, n_thresh)
+            cnb_treat_all <- private$.integrateTrapz(thresholds, nb_treat_all)
+            cnb_treat_none <- 0
 
             dca_results <- list(
                 thresholds = thresholds,
@@ -134,6 +142,8 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 harm = harm,
                 nb_treat_all = nb_treat_all,
                 nb_treat_none = nb_treat_none,
+                cnb_treat_all = cnb_treat_all,
+                cnb_treat_none = cnb_treat_none,
                 models = list()
             )
 
@@ -142,6 +152,8 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 p_vec <- model_probs[[m_name]]
                 nb_vec <- numeric(n_thresh)
                 avoided_vec <- numeric(n_thresh)
+                high_risk_vec <- numeric(n_thresh)
+                high_risk_ev_vec <- numeric(n_thresh)
 
                 for (ti in seq_along(thresholds)) {
                     pt <- thresholds[ti]
@@ -158,6 +170,10 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     diff_nb <- nb - nb_treat_all[ti]
                     avoided <- (diff_nb / weight) * 100
                     avoided_vec[ti] <- pmax(avoided, 0)
+
+                    # Clinical Impact Curve counts per 1,000 patients
+                    high_risk_vec[ti] <- ((tp + fp) / n) * 1000
+                    high_risk_ev_vec[ti] <- (tp / n) * 1000
                 }
 
                 # Clinical Decision Window: range where NB > max(NB_all, 0)
@@ -183,17 +199,21 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 max_nb_idx <- which.max(nb_vec)
                 max_nb_val <- nb_vec[max_nb_idx]
                 opt_thresh_val <- thresholds[max_nb_idx]
+                cnb_val <- private$.integrateTrapz(thresholds, nb_vec)
 
                 dca_results$models[[m_name]] <- list(
                     p_vec = p_vec,
                     nb = nb_vec,
                     avoided = avoided_vec,
+                    high_risk = high_risk_vec,
+                    high_risk_event = high_risk_ev_vec,
                     win_min = win_min,
                     win_max = win_max,
                     win_span = win_span,
                     avoid_20 = avoid_20_val,
                     status = status,
                     max_nb = max_nb_val,
+                    cnb = cnb_val,
                     opt_thresh = opt_thresh_val
                 )
             }
@@ -204,6 +224,11 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             image_avoid <- self$results$avoidedPlot
             image_avoid$setState(dca_results)
+
+            image_impact <- private$.getOptionalChild(self$results, "impactPlot")
+            if (!is.null(image_impact)) {
+                image_impact$setState(dca_results)
+            }
 
             image_cal <- self$results$calPlot
             image_cal$setState(list(dca_results=dca_results, y=y))
@@ -222,6 +247,29 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
         },
 
+        .integrateTrapz = function(x, y) {
+            if (length(x) < 2L || length(x) != length(y)) return(NA_real_)
+            sum(diff(x) * (y[-length(y)] + y[-1L]) / 2)
+        },
+
+        .getOptionalChild = function(grp, child_name) {
+            tryCatch(grp$get(child_name), error = function(e) NULL)
+        },
+
+        .ensureDcaColumns = function() {
+            dcaTable <- self$results$dcaTable
+            if (!("cnb" %in% names(dcaTable$columns))) {
+                dcaTable$addColumn(
+                    name = "cnb",
+                    index = 7L,
+                    title = .("Continuous NB"),
+                    type = "number",
+                    format = "zto"
+                )
+            }
+            dcaTable
+        },
+
         .initNotes = function() {
             # 1. dcaTable notes
             dcaTable <- self$results$dcaTable
@@ -230,6 +278,7 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             dcaTable$setNote("treat_none", .("<b>Treat None</b>: strategy of offering intervention to no patients. Net Benefit is identically zero (NB = 0) across all decision thresholds pt, as there are neither true positive benefits nor false positive harms."))
             dcaTable$setNote("clin_rule", .("<b>Clinical Selection Rule</b>: a model is clinically useful at threshold pt if its Net Benefit is strictly higher than both default strategies (NB_model > NB_all and NB_model > 0). Among competing models, the one with the highest Net Benefit at the clinically acceptable threshold should be chosen."))
             dcaTable$setNote("opt_thresh", .("<b>Optimal Threshold</b>: decision threshold pt at which the model achieves its maximum Net Benefit (Max Net Benefit). Balances detection of true events with avoidance of unnecessary interventions in the evaluated cohort."))
+            dcaTable$setNote("cnb_def", .("<b>Continuous Net Benefit (CNB)</b>: integrated Net Benefit over the evaluated threshold range (trapezoidal area under the Net Benefit curve). Summarizes overall clinical utility across thresholds into a single value."))
 
             # 2. windowTable notes
             windowTable <- self$results$windowTable
@@ -248,7 +297,7 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         },
 
         .populateDcaTable = function(res) {
-            table <- self$results$dcaTable
+            table <- private$.ensureDcaColumns()
             table$deleteRows()
 
             # Explanatory notes
@@ -258,13 +307,18 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             table$setNote("clin_rule", .("<b>Clinical Selection Rule</b>: a model is clinically useful at threshold pt if its Net Benefit is strictly higher than both default strategies (NB_model > NB_all and NB_model > 0). Among competing models, the one with the highest Net Benefit at the clinically acceptable threshold should be chosen."))
             table$setNote("opt_thresh", .("<b>Optimal Threshold</b>: decision threshold pt at which the model achieves its maximum Net Benefit (Max Net Benefit). Balances detection of true events with avoidance of unnecessary interventions in the evaluated cohort."))
 
+            thresholds <- res$thresholds
+            table$setNote("cnb_def", jmvcore::format(
+                .("<b>Continuous Net Benefit (CNB)</b>: integrated Net Benefit over the evaluated threshold range ({t_lo}% to {t_hi}%, trapezoidal area under the Net Benefit curve). Summarizes overall clinical utility across thresholds into a single value."),
+                t_lo = round(min(thresholds) * 100, 1),
+                t_hi = round(max(thresholds) * 100, 1)
+            ))
+
             if (self$options$harm > 0) {
                 table$setNote("harm_note", jmvcore::format(.("<b>Test Harm</b>: a penalty of {harm} Net Benefit units is deducted per patient to account for financial costs, invasiveness, discomfort, or procedural complications of testing."), harm = self$options$harm))
             } else {
                 table$setNote("harm_note", NULL)
             }
-
-            thresholds <- res$thresholds
 
             get_nb_at <- function(nb_vec, t_target) {
                 idx <- which.min(abs(thresholds - t_target))
@@ -282,6 +336,7 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 nb_30 = get_nb_at(res$nb_treat_all, 0.30),
                 nb_40 = get_nb_at(res$nb_treat_all, 0.40),
                 max_nb = max(res$nb_treat_all),
+                cnb = res$cnb_treat_all,
                 opt_thresh = thresholds[which.max(res$nb_treat_all)]
             ))
 
@@ -293,6 +348,7 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 nb_30 = 0,
                 nb_40 = 0,
                 max_nb = 0,
+                cnb = res$cnb_treat_none,
                 opt_thresh = 0
             ))
 
@@ -306,6 +362,7 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     nb_30 = get_nb_at(m_info$nb, 0.30),
                     nb_40 = get_nb_at(m_info$nb, 0.40),
                     max_nb = m_info$max_nb,
+                    cnb = m_info$cnb,
                     opt_thresh = m_info$opt_thresh
                 ))
             }
@@ -546,6 +603,68 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
             p <- private$.applyDcaTheme(p, ggtheme, has_manual_scales = use_manual)
 
+            print(p)
+            return(TRUE)
+        },
+
+        .impactPlot = function(image, ggtheme = NULL, theme = NULL, ...) {
+            res <- image$state
+            if (is.null(res) || is.null(res$models) || length(res$models) == 0L) return(FALSE)
+
+            t <- res$thresholds
+            model_names <- names(res$models)
+            lbl_hr <- .("Classified High Risk")
+            lbl_ev <- .("High Risk with Event (True Positives)")
+
+            plot_rows <- list()
+            for (m_name in model_names) {
+                m_info <- res$models[[m_name]]
+                if (is.null(m_info$high_risk) || is.null(m_info$high_risk_event)) next
+                plot_rows[[length(plot_rows) + 1L]] <- data.frame(
+                    Threshold = t,
+                    Count = m_info$high_risk,
+                    Series = lbl_hr,
+                    Model = m_name,
+                    stringsAsFactors = FALSE
+                )
+                plot_rows[[length(plot_rows) + 1L]] <- data.frame(
+                    Threshold = t,
+                    Count = m_info$high_risk_event,
+                    Series = lbl_ev,
+                    Model = m_name,
+                    stringsAsFactors = FALSE
+                )
+            }
+            if (length(plot_rows) == 0L) return(FALSE)
+
+            plot_data <- do.call(rbind, plot_rows)
+            plot_data$Series <- factor(plot_data$Series, levels = c(lbl_hr, lbl_ev))
+            plot_data$Model <- factor(plot_data$Model, levels = model_names)
+
+            cols <- private$.getDcaColors(2L, theme)
+            names(cols) <- c(lbl_hr, lbl_ev)
+            ltys <- stats::setNames(c("solid", "dashed"), c(lbl_hr, lbl_ev))
+
+            p <- ggplot2::ggplot(plot_data, ggplot2::aes(x = Threshold, y = Count, color = Series, linetype = Series)) +
+                ggplot2::geom_line(linewidth = 1.0) +
+                ggplot2::scale_color_manual(values = cols) +
+                ggplot2::scale_linetype_manual(values = ltys) +
+                ggplot2::scale_x_continuous(labels = scales::percent_format(accuracy = 1)) +
+                ggplot2::coord_cartesian(ylim = c(0, 1000)) +
+                ggplot2::labs(
+                    title = .("Clinical Impact Curve (per 1,000 patients)"),
+                    subtitle = if (length(model_names) == 1L) model_names[1] else NULL,
+                    x = .("Threshold Probability"),
+                    y = .("Number of Patients (per 1,000)"),
+                    color = NULL,
+                    linetype = NULL
+                )
+
+            if (length(model_names) > 1L) {
+                p <- p + ggplot2::facet_wrap(~ Model)
+            }
+
+            p <- private$.applyDcaTheme(p, ggtheme, has_manual_scales = TRUE)
             print(p)
             return(TRUE)
         },

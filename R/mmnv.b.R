@@ -5,10 +5,59 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
     inherit = mMNVBase,
     private = list(
 
+        .getMnvOpt = function(name, default = NULL) {
+            if (!is.null(self$options) && name %in% names(self$options)) {
+                val <- self$options[[name]]
+                if (!is.null(val)) return(val)
+            }
+            default
+        },
+
+        .getOptionalChild = function(grp, child_name) {
+            if (is.null(grp)) return(NULL)
+            tryCatch(grp$get(child_name), error = function(e) NULL)
+        },
+
+        .hasNotice = function(notice_name) {
+            any(vapply(self$results$items, function(it) identical(it$name, notice_name), logical(1)))
+        },
+
+        .clearManovaResults = function() {
+            self$results$multivariateTable$deleteRows()
+            self$results$univariateTable$deleteRows()
+            self$results$sphericityTable$deleteRows()
+            self$results$profileTable$deleteRows()
+            self$results$contrastsTable$deleteRows()
+            self$results$assumptionsTable$deleteRows()
+            self$results$meansTable$deleteRows()
+            self$results$profilePlot$setState(NULL)
+            self$results$hePlot$setState(NULL)
+            self$results$outlierPlot$setState(NULL)
+        },
+
+        .clearMmrmResults = function() {
+            mmrmSec <- private$.getOptionalChild(self$results, "mmrmSection")
+            if (is.null(mmrmSec)) return()
+            for (tn in c("mmrmFitTable", "mmrmAnovaTable", "mmrmParamsTable", "mmrmEmmTable", "mmrmContrastsTable", "mmrmCovTable")) {
+                tbl <- private$.getOptionalChild(mmrmSec, tn)
+                if (!is.null(tbl)) tbl$deleteRows()
+            }
+            plt <- private$.getOptionalChild(mmrmSec, "mmrmPlot")
+            if (!is.null(plt)) plt$setState(NULL)
+        },
+
         .init = function() {
             instructions <- self$results$instructions
+            dataFormat <- as.character(private$.getMnvOpt("dataFormat", "wide"))
             rmCells <- self$options$rmCells
-            isConfigured <- !is.null(rmCells) && length(rmCells) >= 2
+            mmrmDep <- private$.getMnvOpt("mmrmDep", NULL)
+            mmrmVisit <- private$.getMnvOpt("mmrmVisit", NULL)
+            mmrmSubjectId <- private$.getMnvOpt("mmrmSubjectId", NULL)
+            isConfigured <- if (identical(dataFormat, "long")) {
+                !is.null(mmrmDep) && !is.null(mmrmVisit) && !is.null(mmrmSubjectId)
+            } else {
+                !is.null(rmCells) && length(rmCells) >= 2
+            }
             instructions$setVisible(!isConfigured)
             instructions$setContent(paste0(
                 "<h3>", .("Repeated Measures & Profile Analysis: Methodological Guide"), "</h3>",
@@ -24,6 +73,9 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 "</li>",
                 "<li><b>", .("When to prefer Univariate ANOVA:"), "</b> ",
                 .("When sample size is very small (N < k), where MANOVA cannot be computed because error degrees of freedom are insufficient."),
+                "</li>",
+                "<li><b>", .("When to prefer MMRM:"), "</b> ",
+                .("For longitudinal clinical trials with missing visits or unbalanced designs (under MAR), enable Mixed Model for Repeated Measures (MMRM) in wide format or switch Data format to Long. Supports 7 covariance structures with Kenward-Roger or Satterthwaite degrees of freedom."),
                 "</li>",
                 "<li><b>", .("Multivariate Test Criteria:"), "</b> ",
                 .("Pillai's Trace is the most robust statistic against violations of homogeneity of covariance matrices. Wilks' Lambda is the standard likelihood-ratio criterion reported in psychological and medical literature."),
@@ -87,6 +139,20 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
         .run = function() {
             dat <- self$data
+            dataFormat <- as.character(private$.getMnvOpt("dataFormat", "wide"))
+            showMmrm <- isTRUE(private$.getMnvOpt("showMmrm", FALSE))
+
+            if (identical(dataFormat, "long")) {
+                mmrmDep <- private$.getMnvOpt("mmrmDep", NULL)
+                mmrmVisit <- private$.getMnvOpt("mmrmVisit", NULL)
+                mmrmSubjectId <- private$.getMnvOpt("mmrmSubjectId", NULL)
+                if (is.null(mmrmDep) || is.null(mmrmVisit) || is.null(mmrmSubjectId)) {
+                    return()
+                }
+                private$.runMmrmLong(dat)
+                return()
+            }
+
             rmCells <- self$options$rmCells
 
             # Quiet return when nothing is assigned
@@ -100,6 +166,11 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
 
             private$.runRepeatedMeasures(dat)
+            if (showMmrm) {
+                private$.runMmrmWide(dat)
+            } else {
+                private$.clearMmrmResults()
+            }
         },
 
                 .runRepeatedMeasures = function(dat) {
@@ -126,6 +197,18 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             n_obs <- nrow(dat_clean)
 
             if (n_obs < 3) {
+                if (isTRUE(private$.getMnvOpt("showMmrm", FALSE))) {
+                    private$.clearManovaResults()
+                    if (!private$.hasNotice("manovaLowCompleteNotice")) {
+                        self$results$insert(1, jmvcore::Notice$new(
+                            self$options,
+                            name = "manovaLowCompleteNotice",
+                            type = jmvcore::NoticeType$WARNING,
+                            content = .("Fewer than 3 complete cases across all repeated measures; MANOVA tables were omitted. MMRM will proceed using all available observations under MAR.")
+                        ))
+                    }
+                    return()
+                }
                 jmvcore::reject(.("Too few complete observations (minimum 3 required)."))
                 return()
             }
@@ -239,7 +322,7 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
 
             # Multiple between factors notice
-            if (!is.null(between) && length(between) > 1) {
+            if (!is.null(between) && length(between) > 1 && !private$.hasNotice("multiBetweenNotice")) {
                 notice <- jmvcore::Notice$new(self$options, name = "multiBetweenNotice",
                     type = jmvcore::NoticeType$INFO,
                     content = jmvcore::format(
@@ -1308,6 +1391,576 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             print(p)
             TRUE
+        },
+
+        # ----------------------------------------------------------------------
+        # Mixed Model for Repeated Measures (MMRM) – Wide & Long Format Support
+        # ----------------------------------------------------------------------
+        .runMmrmWide = function(dat) {
+            rmCells <- self$options$rmCells
+            if (is.null(rmCells) || length(rmCells) < 2L) return()
+            between <- self$options$between
+            if (is.null(between)) between <- character(0)
+            covs <- self$options$covs
+            if (is.null(covs)) covs <- character(0)
+            visit_display <- self$options$rmFactorName
+            if (is.null(visit_display) || !nzchar(visit_display)) visit_display <- "Time"
+
+            n_raw <- nrow(dat)
+            subj_raw <- factor(seq_len(n_raw))
+            keep_base <- rep(TRUE, n_raw)
+            for (bf in between) keep_base <- keep_base & !is.na(dat[[bf]])
+            for (cv in covs) keep_base <- keep_base & !is.na(jmvcore::toNumeric(dat[[cv]]))
+
+            dat_b <- dat[keep_base, , drop = FALSE]
+            subj_b <- droplevels(subj_raw[keep_base])
+            if (nrow(dat_b) == 0L) {
+                private$.clearMmrmResults()
+                jmvcore::reject(.("Too few valid subjects for MMRM (minimum 3 required)."))
+                return()
+            }
+
+            # Count complete-case subjects across all visits for comparison
+            Y_mat <- matrix(NA_real_, nrow = nrow(dat_b), ncol = length(rmCells))
+            for (ki in seq_along(rmCells)) {
+                Y_mat[, ki] <- jmvcore::toNumeric(dat_b[[rmCells[ki]]])
+            }
+            n_complete <- sum(stats::complete.cases(Y_mat))
+
+            long_parts <- vector("list", length(rmCells))
+            for (ki in seq_along(rmCells)) {
+                y_k <- Y_mat[, ki]
+                ok_k <- is.finite(y_k)
+                if (!any(ok_k)) next
+                part <- data.frame(
+                    ..mmrm_subj = subj_b[ok_k],
+                    ..mmrm_visit = factor(rep(rmCells[ki], sum(ok_k)), levels = rmCells),
+                    ..mmrm_visit_idx = rep(as.integer(ki), sum(ok_k)),
+                    ..mmrm_y = y_k[ok_k],
+                    stringsAsFactors = FALSE,
+                    check.names = FALSE
+                )
+                for (bf in between) part[[bf]] <- dat_b[[bf]][ok_k]
+                for (cv in covs) part[[cv]] <- jmvcore::toNumeric(dat_b[[cv]][ok_k])
+                long_parts[[ki]] <- part
+            }
+            long_parts <- Filter(Negate(is.null), long_parts)
+            if (length(long_parts) == 0L) {
+                private$.clearMmrmResults()
+                jmvcore::reject(.("No non-missing repeated measure observations available for MMRM."))
+                return()
+            }
+            df_long <- do.call(rbind, long_parts)
+            rownames(df_long) <- NULL
+
+            private$.runMmrmCore(
+                df_long = df_long,
+                visit_levels = rmCells,
+                visit_display = visit_display,
+                between = between,
+                covs = covs,
+                n_complete = n_complete,
+                format_label = .("Wide (stacked from repeated measures cells)")
+            )
+        },
+
+        .runMmrmLong = function(dat) {
+            dep_var <- private$.getMnvOpt("mmrmDep", NULL)
+            visit_var <- private$.getMnvOpt("mmrmVisit", NULL)
+            subj_var <- private$.getMnvOpt("mmrmSubjectId", NULL)
+            between <- self$options$between
+            if (is.null(between)) between <- character(0)
+            covs <- self$options$covs
+            if (is.null(covs)) covs <- character(0)
+
+            needed <- unique(c(dep_var, visit_var, subj_var, between, covs))
+            df_sub <- dat[, needed, drop = FALSE]
+            df_sub <- df_sub[stats::complete.cases(df_sub), , drop = FALSE]
+            df_sub <- droplevels(df_sub)
+
+            if (nrow(df_sub) < 3L) {
+                private$.clearMmrmResults()
+                jmvcore::reject(.("Too few valid observations for MMRM (minimum 3 subjects required)."))
+                return()
+            }
+
+            raw_visit <- df_sub[[visit_var]]
+            if (is.factor(raw_visit)) {
+                visit_levels <- levels(droplevels(raw_visit))
+                visit_fac <- factor(raw_visit, levels = visit_levels)
+            } else if (is.numeric(raw_visit) || is.integer(raw_visit)) {
+                u_num <- sort(unique(raw_visit))
+                visit_levels <- as.character(u_num)
+                visit_fac <- factor(as.character(raw_visit), levels = visit_levels)
+            } else {
+                visit_levels <- sort(unique(as.character(raw_visit)))
+                visit_fac <- factor(as.character(raw_visit), levels = visit_levels)
+            }
+
+            if (length(visit_levels) < 2L) {
+                private$.clearMmrmResults()
+                jmvcore::reject(.("MMRM requires at least 2 distinct time points / visits."))
+                return()
+            }
+
+            subj_fac <- droplevels(as.factor(df_sub[[subj_var]]))
+            if (nlevels(subj_fac) < 3L) {
+                private$.clearMmrmResults()
+                jmvcore::reject(.("Too few valid subjects for MMRM (minimum 3 required)."))
+                return()
+            }
+
+            pair_key <- paste(as.character(subj_fac), as.character(visit_fac), sep = "\r")
+            if (anyDuplicated(pair_key) > 0L) {
+                private$.clearMmrmResults()
+                jmvcore::reject(.("Duplicate (Subject ID, Visit) observations detected. MMRM requires at most one measurement per subject at each visit."))
+                return()
+            }
+
+            y_vec <- jmvcore::toNumeric(df_sub[[dep_var]])
+            df_long <- data.frame(
+                ..mmrm_subj = subj_fac,
+                ..mmrm_visit = visit_fac,
+                ..mmrm_visit_idx = as.integer(visit_fac),
+                ..mmrm_y = y_vec,
+                stringsAsFactors = FALSE,
+                check.names = FALSE
+            )
+            for (bf in between) df_long[[bf]] <- droplevels(as.factor(df_sub[[bf]]))
+            for (cv in covs) df_long[[cv]] <- jmvcore::toNumeric(df_sub[[cv]])
+
+            n_per_subj <- table(df_long$..mmrm_subj)
+            n_complete <- sum(n_per_subj == length(visit_levels))
+
+            private$.runMmrmCore(
+                df_long = df_long,
+                visit_levels = visit_levels,
+                visit_display = visit_var,
+                between = between,
+                covs = covs,
+                n_complete = n_complete,
+                format_label = .("Long (one row per visit)")
+            )
+        },
+
+        .runMmrmCore = function(df_long, visit_levels, visit_display, between, covs, n_complete, format_label) {
+            mmrmSec <- private$.getOptionalChild(self$results, "mmrmSection")
+            if (is.null(mmrmSec)) return()
+            private$.clearMmrmResults()
+
+            # Drop unused factor levels and validate observed visits
+            df_long$..mmrm_subj <- droplevels(df_long$..mmrm_subj)
+            df_long$..mmrm_visit <- droplevels(df_long$..mmrm_visit)
+            obs_visit_levels <- levels(df_long$..mmrm_visit)
+            df_long$..mmrm_visit_idx <- as.integer(df_long$..mmrm_visit)
+            K <- length(obs_visit_levels)
+            if (K < 2L) {
+                jmvcore::reject(.("MMRM requires at least 2 observed time points / visits."))
+                return()
+            }
+
+            if (length(obs_visit_levels) < length(visit_levels)) {
+                dropped_v <- setdiff(visit_levels, obs_visit_levels)
+                self$results$insert(1, jmvcore::Notice$new(
+                    self$options,
+                    name = "mmrmEmptyVisitNotice",
+                    type = jmvcore::NoticeType$WARNING,
+                    content = jmvcore::format(
+                        .("One or more visit levels have no non-missing observations and were excluded from MMRM: {visits}"),
+                        visits = paste(dropped_v, collapse = ", ")
+                    )
+                ))
+            }
+
+            for (bf in between) {
+                df_long[[bf]] <- droplevels(as.factor(df_long[[bf]]))
+            }
+            valid_between <- between[vapply(between, function(bf) nlevels(df_long[[bf]]) >= 2L, logical(1))]
+            if (length(valid_between) < length(between)) {
+                dropped_b <- setdiff(between, valid_between)
+                self$results$insert(1, jmvcore::Notice$new(
+                    self$options,
+                    name = "mmrmConstFactorNotice",
+                    type = jmvcore::NoticeType$WARNING,
+                    content = jmvcore::format(
+                        .("Factor(s) with fewer than 2 observed levels were excluded from MMRM: {factors}"),
+                        factors = paste(dropped_b, collapse = ", ")
+                    )
+                ))
+            }
+
+            if (length(valid_between) > 1L && !private$.hasNotice("multiBetweenNotice")) {
+                self$results$insert(1, jmvcore::Notice$new(
+                    self$options,
+                    name = "multiBetweenNotice",
+                    type = jmvcore::NoticeType$INFO,
+                    content = jmvcore::format(
+                        .("Multiple between-subjects factors specified. Descriptives, Box's M, profile analysis, and plots evaluate primary factor '{factor}' pooled across remaining factors."),
+                        factor = valid_between[1L]
+                    )
+                ))
+            }
+
+            cov_struct <- as.character(private$.getMnvOpt("mmrmCovStruct", "un"))
+            df_method <- as.character(private$.getMnvOpt("mmrmDfMethod", "kr"))
+            cov_by_time <- isTRUE(private$.getMnvOpt("mmrmCovByTime", TRUE))
+            p_adjust <- as.character(private$.getMnvOpt("mmrmPAdjust", "holm"))
+
+            design <- .mmrmBuildDesign(
+                df_long = df_long,
+                visit_col = "..mmrm_visit",
+                between = valid_between,
+                covs = covs,
+                cov_by_time = cov_by_time
+            )
+
+            if (length(design$dropped_cols) > 0L) {
+                self$results$insert(1, jmvcore::Notice$new(
+                    self$options,
+                    name = "mmrmAliasNotice",
+                    type = jmvcore::NoticeType$WARNING,
+                    content = jmvcore::format(
+                        .("Rank-deficient design matrix detected (e.g., empty group × visit cells or collinear predictors). Redundant terms were dropped: {terms}"),
+                        terms = paste(design$dropped_cols, collapse = ", ")
+                    )
+                ))
+            }
+
+            n_obs <- nrow(design$X)
+            p_fix <- ncol(design$X)
+            if (n_obs <= p_fix) {
+                jmvcore::reject(.("Insufficient observations to estimate the MMRM fixed-effects model (observations must exceed parameters)."))
+                return()
+            }
+
+            # Build subject blocks ordered by visit index
+            subj_levels <- levels(df_long$..mmrm_subj)
+            blocks <- vector("list", length(subj_levels))
+            for (si in seq_along(subj_levels)) {
+                rows_s <- which(df_long$..mmrm_subj == subj_levels[si])
+                ord_s <- order(df_long$..mmrm_visit_idx[rows_s])
+                rows_s <- rows_s[ord_s]
+                blocks[[si]] <- list(
+                    X = design$X[rows_s, , drop = FALSE],
+                    y = as.numeric(df_long$..mmrm_y[rows_s]),
+                    idx = as.integer(df_long$..mmrm_visit_idx[rows_s])
+                )
+            }
+
+            fit <- .mmrmFitReml(blocks, design$X, df_long$..mmrm_y, K, cov_struct = cov_struct)
+            if (!isTRUE(fit$ok)) {
+                jmvcore::reject(jmvcore::format(.("MMRM model fitting failed: {error}"), error = fit$error))
+                return()
+            }
+
+            if (!isTRUE(fit$converged)) {
+                self$results$insert(1, jmvcore::Notice$new(
+                    self$options,
+                    name = "mmrmConvNotice",
+                    type = jmvcore::NoticeType$WARNING,
+                    content = jmvcore::format(
+                        .("MMRM optimizer did not report full convergence ({msg}). Consider choosing a simpler covariance structure or checking for sparse visit patterns."),
+                        msg = if (nzchar(fit$conv_msg)) fit$conv_msg else paste0(.("code"), " ", fit$conv_code)
+                    )
+                ))
+            }
+
+            inf <- .mmrmComputeInference(fit, df_method = df_method)
+            if (isTRUE(inf$info_singular)) {
+                self$results$insert(1, jmvcore::Notice$new(
+                    self$options,
+                    name = "mmrmInfoSingNotice",
+                    type = jmvcore::NoticeType$WARNING,
+                    content = .("REML Fisher information matrix for covariance parameters is near-singular; a generalized inverse was used for degrees of freedom estimation.")
+                ))
+            }
+            if (!is.null(inf$kr_fallback)) {
+                fb_msg <- if (identical(inf$kr_fallback, "kr_linear")) {
+                    .("Kenward-Roger second-derivative covariance adjustment was not positive definite; Kenward-Roger (linear) adjustment was used instead.")
+                } else {
+                    .("Kenward-Roger adjusted covariance matrix was not positive definite; Satterthwaite degrees of freedom with unadjusted standard errors were used instead.")
+                }
+                self$results$insert(1, jmvcore::Notice$new(
+                    self$options,
+                    name = "mmrmKrFallbackNotice",
+                    type = jmvcore::NoticeType$WARNING,
+                    content = fb_msg
+                ))
+            }
+
+            eff_df_method <- inf$df_method_eff
+            cov_label <- .mmrmCovStructLabel(cov_struct, translate_fn = function(txt) .(txt))
+            df_label <- .mmrmDfMethodLabel(eff_df_method, translate_fn = function(txt) .(txt))
+
+            if (isTRUE(private$.getMnvOpt("showMmrmFit", TRUE))) {
+                private$.populateMmrmFitTable(mmrmSec, fit, inf, cov_label, df_label, n_complete, format_label)
+            }
+            if (isTRUE(private$.getMnvOpt("showMmrmAnova", TRUE))) {
+                private$.populateMmrmAnovaTable(mmrmSec, fit, inf, design, eff_df_method, visit_display, cov_label, df_label)
+            }
+            if (isTRUE(private$.getMnvOpt("showMmrmParams", FALSE))) {
+                private$.populateMmrmParamsTable(mmrmSec, fit, inf, design, eff_df_method, visit_display, cov_label, df_label)
+            }
+
+            need_emm <- isTRUE(private$.getMnvOpt("showMmrmEmm", TRUE)) ||
+                isTRUE(private$.getMnvOpt("showMmrmContrasts", TRUE)) ||
+                isTRUE(private$.getMnvOpt("showMmrmPlot", TRUE))
+            if (need_emm) {
+                emm_res <- .mmrmComputeEmmAndContrasts(
+                    fit = fit,
+                    inf = inf,
+                    design = design,
+                    df_long = df_long,
+                    visit_levels = obs_visit_levels,
+                    between = valid_between,
+                    df_method = eff_df_method,
+                    p_adjust = p_adjust,
+                    translate_fn = function(txt) .(txt)
+                )
+                if (isTRUE(private$.getMnvOpt("showMmrmEmm", TRUE))) {
+                    private$.populateMmrmEmmTable(mmrmSec, emm_res$emm, cov_label, df_label, valid_between, covs)
+                }
+                if (isTRUE(private$.getMnvOpt("showMmrmContrasts", TRUE))) {
+                    private$.populateMmrmContrastsTable(mmrmSec, emm_res$contrasts, p_adjust, valid_between, df_label)
+                }
+                if (isTRUE(private$.getMnvOpt("showMmrmPlot", TRUE))) {
+                    mmrmPlot <- private$.getOptionalChild(mmrmSec, "mmrmPlot")
+                    if (!is.null(mmrmPlot) && length(emm_res$emm) > 0L) {
+                        plot_df <- do.call(rbind, lapply(emm_res$emm, function(r) {
+                            data.frame(
+                                group = as.character(r$group),
+                                time = as.character(r$time),
+                                mean = as.numeric(r$mean),
+                                se = as.numeric(r$se),
+                                ci_lower = as.numeric(r$ciLower),
+                                ci_upper = as.numeric(r$ciUpper),
+                                stringsAsFactors = FALSE
+                            )
+                        }))
+                        mmrmPlot$setState(list(
+                            summary = plot_df,
+                            visit_levels = obs_visit_levels,
+                            has_between = (length(valid_between) > 0L),
+                            betweenName = if (length(valid_between) > 0L) valid_between[1L] else "",
+                            visitName = visit_display,
+                            covLabel = cov_label,
+                            dfLabel = df_label
+                        ))
+                    }
+                }
+            }
+
+            if (isTRUE(private$.getMnvOpt("showMmrmCovMat", FALSE))) {
+                private$.populateMmrmCovTable(mmrmSec, fit$Sigma, obs_visit_levels, cov_label)
+            }
+        },
+
+        .populateMmrmFitTable = function(mmrmSec, fit, inf, cov_label, df_label, n_complete, format_label) {
+            tbl <- private$.getOptionalChild(mmrmSec, "mmrmFitTable")
+            if (is.null(tbl)) return()
+            tbl$deleteRows()
+
+            add_kv <- function(key, metric, value) {
+                tbl$addRow(rowKey = key, values = list(metric = metric, value = as.character(value)))
+            }
+            add_kv("format", .("Data format"), format_label)
+            add_kv("cov_struct", .("Covariance structure"), cov_label)
+            add_kv("df_method", .("Degrees of freedom method"), df_label)
+            add_kv("n_subj", .("Subjects analyzed (N)"), as.integer(fit$n_subj))
+            add_kv("n_complete", .("Complete-case subjects"), as.integer(n_complete))
+            add_kv("n_obs", .("Total observations"), as.integer(fit$n_obs))
+            add_kv("n_visits", .("Time points / visits"), as.integer(fit$K))
+            add_kv("p_fix", .("Fixed-effect parameters"), as.integer(fit$p))
+            add_kv("q_cov", .("Covariance parameters"), as.integer(fit$q))
+            add_kv("loglik", .("REML Log-Likelihood"), sprintf("%.3f", fit$logLik))
+            add_kv("aic", .("AIC (REML)"), sprintf("%.3f", fit$aic))
+            add_kv("bic", .("BIC (REML)"), sprintf("%.3f", fit$bic))
+            add_kv("conv", .("Convergence"), if (isTRUE(fit$converged)) .("Converged") else .("Did not fully converge"))
+
+            tbl$setNote(
+                "mmrm_mar_note",
+                .("Estimated by Restricted Maximum Likelihood (REML). Includes all subjects with at least one non-missing visit under the Missing at Random (MAR) assumption.")
+            )
+            if (fit$n_subj > n_complete) {
+                tbl$setNote(
+                    "mmrm_retained_note",
+                    jmvcore::format(
+                        .("MMRM retained {n_extra} additional subject(s) with incomplete visits that would be excluded by listwise deletion in MANOVA."),
+                        n_extra = as.integer(fit$n_subj - n_complete)
+                    )
+                )
+            } else {
+                tbl$setNote("mmrm_retained_note", NULL)
+            }
+        },
+
+        .populateMmrmAnovaTable = function(mmrmSec, fit, inf, design, df_method, visit_display, cov_label, df_label) {
+            tbl <- private$.getOptionalChild(mmrmSec, "mmrmAnovaTable")
+            if (is.null(tbl)) return()
+            tbl$deleteRows()
+
+            rows <- .mmrmTypeIIITests(fit, inf, design, df_method = df_method, visit_display = visit_display, translate_fn = function(txt) .(txt))
+            for (i in seq_along(rows)) {
+                r <- rows[[i]]
+                tbl$addRow(rowKey = paste0("term_", i), values = list(
+                    term = r$term,
+                    f = r$f,
+                    df1 = as.integer(r$df1),
+                    df2 = r$df2,
+                    p = r$p
+                ))
+            }
+            tbl$setNote(
+                "mmrm_anova_note",
+                jmvcore::format(
+                    .("Type III tests of fixed effects using sum-to-zero contrasts and mean-centered covariates. Covariance: {cov}; DF method: {df}."),
+                    cov = cov_label,
+                    df = df_label
+                )
+            )
+        },
+
+        .populateMmrmParamsTable = function(mmrmSec, fit, inf, design, df_method, visit_display, cov_label, df_label) {
+            tbl <- private$.getOptionalChild(mmrmSec, "mmrmParamsTable")
+            if (is.null(tbl)) return()
+            tbl$deleteRows()
+
+            p <- fit$p
+            for (j in seq_len(p)) {
+                L <- matrix(0, nrow = 1L, ncol = p)
+                L[1L, j] <- 1
+                tst <- .mmrmTestContrast(L, inf, df_method = df_method)
+                term_disp <- .mmrmFormatTermLabel(design$kept_cols[j], design$visit_col, visit_display, translate_fn = function(txt) .(txt))
+                tbl$addRow(rowKey = paste0("param_", j), values = list(
+                    term = term_disp,
+                    est = tst$est,
+                    se = tst$se,
+                    df = tst$df2,
+                    t = tst$t,
+                    p = tst$p,
+                    ciLower = tst$ciLower,
+                    ciUpper = tst$ciUpper
+                ))
+            }
+            tbl$setNote(
+                "mmrm_params_note",
+                jmvcore::format(
+                    .("Fixed-effect coefficients with 95% Student's t confidence intervals ({df} DF; {cov})."),
+                    df = df_label,
+                    cov = cov_label
+                )
+            )
+        },
+
+        .populateMmrmEmmTable = function(mmrmSec, emm_rows, cov_label, df_label, between, covs) {
+            tbl <- private$.getOptionalChild(mmrmSec, "mmrmEmmTable")
+            if (is.null(tbl)) return()
+            tbl$deleteRows()
+
+            for (i in seq_along(emm_rows)) {
+                r <- emm_rows[[i]]
+                tbl$addRow(rowKey = paste0("emm_", i), values = r)
+            }
+            tbl$setNote(
+                "mmrm_emm_note",
+                jmvcore::format(
+                    .("Model-based estimated marginal means (LS-means) with 95% confidence intervals ({df} DF; {cov})."),
+                    df = df_label,
+                    cov = cov_label
+                )
+            )
+            if (!is.null(covs) && length(covs) > 0L) {
+                tbl$setNote("mmrm_emm_cov_note", .("LS-means are evaluated at sample mean values of continuous covariates."))
+            } else {
+                tbl$setNote("mmrm_emm_cov_note", NULL)
+            }
+            if (!is.null(between) && length(between) > 1L) {
+                tbl$setNote(
+                    "mmrm_emm_multi_note",
+                    jmvcore::format(
+                        .("LS-means are averaged equally over remaining between-subjects factors beyond '{factor}'."),
+                        factor = between[1L]
+                    )
+                )
+            } else {
+                tbl$setNote("mmrm_emm_multi_note", NULL)
+            }
+        },
+
+        .populateMmrmContrastsTable = function(mmrmSec, cnt_rows, p_adjust, between, df_label) {
+            tbl <- private$.getOptionalChild(mmrmSec, "mmrmContrastsTable")
+            if (is.null(tbl)) return()
+            tbl$deleteRows()
+
+            for (i in seq_along(cnt_rows)) {
+                r <- cnt_rows[[i]]
+                tbl$addRow(rowKey = paste0("cnt_", i), values = r)
+            }
+            adj_lbl <- switch(as.character(p_adjust)[1L],
+                "none"       = .("None"),
+                "bonferroni" = .("Bonferroni"),
+                "bh"         = .("Benjamini-Hochberg (FDR)"),
+                .("Holm")
+            )
+            tbl$setNote(
+                "mmrm_cnt_note",
+                jmvcore::format(
+                    .("Pairwise contrasts evaluated using {df} DF. 95% confidence intervals are unadjusted; p adj. uses {adj} correction."),
+                    df = df_label,
+                    adj = adj_lbl
+                )
+            )
+        },
+
+        .populateMmrmCovTable = function(mmrmSec, Sigma, visit_levels, cov_label) {
+            tbl <- private$.getOptionalChild(mmrmSec, "mmrmCovTable")
+            if (is.null(tbl)) return()
+            tbl$deleteRows()
+
+            K <- length(visit_levels)
+            sds <- sqrt(pmax(diag(Sigma), 1e-12))
+            R_mat <- Sigma / outer(sds, sds)
+            diag(R_mat) <- 1
+
+            col_names <- paste0("v_", seq_len(K))
+            for (j in seq_len(K)) {
+                if (!(col_names[j] %in% names(tbl$columns))) {
+                    tbl$addColumn(name = col_names[j], title = as.character(visit_levels[j]), type = "number")
+                } else {
+                    col_obj <- tbl$getColumn(col_names[j])
+                    col_obj$setTitle(as.character(visit_levels[j]))
+                    col_obj$setVisible(TRUE)
+                }
+            }
+            existing_vcols <- grep("^v_[0-9]+$", names(tbl$columns), value = TRUE)
+            for (evc in setdiff(existing_vcols, col_names)) {
+                tbl$getColumn(evc)$setVisible(FALSE)
+            }
+
+            for (i in seq_len(K)) {
+                vals <- list(visit = as.character(visit_levels[i]))
+                for (j in seq_len(K)) {
+                    vals[[col_names[j]]] <- if (j > i) as.numeric(R_mat[i, j]) else as.numeric(Sigma[i, j])
+                }
+                tbl$addRow(rowKey = paste0("row_", i), values = vals)
+            }
+
+            tbl$setNote(
+                "mmrm_cov_note",
+                jmvcore::format(
+                    .("Estimated residual covariance/correlation matrix ({cov}): diagonal shows variances, lower triangle shows covariances, upper triangle shows correlations."),
+                    cov = cov_label
+                )
+            )
+        },
+
+        .plotMmrm = function(image, ggtheme = NULL, theme = NULL, ...) {
+            .renderMmrmPlot(
+                image = image,
+                ggtheme = ggtheme,
+                theme = theme,
+                options = self$options
+            )
         }
     )
 )

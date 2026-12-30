@@ -12,6 +12,8 @@ items:
       clearWith:
           - dep
           - covs
+          - rcsVars
+          - rcsKnots
           - factors
           - method
           - firth
@@ -55,6 +57,8 @@ items:
       clearWith:
           - dep
           - covs
+          - rcsVars
+          - rcsKnots
           - factors
           - method
           - firth
@@ -102,6 +106,8 @@ items:
       clearWith:
           - dep
           - covs
+          - rcsVars
+          - rcsKnots
           - factors
           - method
           - firth
@@ -121,6 +127,8 @@ items:
       clearWith:
           - dep
           - covs
+          - rcsVars
+          - rcsKnots
           - factors
           - method
           - firth
@@ -132,6 +140,94 @@ items:
           - forestClip
           - forestClipThreshold
 
+    - name: rcsTable
+      title: Restricted Cubic Splines – Non-linearity Test
+      type: Table
+      visible: (length(rcsVars) > 0)
+      clearWith:
+          - dep
+          - refLevel
+          - covs
+          - rcsVars
+          - rcsKnots
+          - rcsRef
+          - rcsRefValue
+          - factors
+          - method
+          - firth
+          - elastic_alpha
+          - lasso_penalty
+          - group
+          - selgroup
+      columns:
+          - name: var
+            title: Predictor
+            type: text
+          - name: knots
+            title: Knots (k)
+            type: integer
+          - name: knotPos
+            title: Knot Positions
+            type: text
+          - name: refVal
+            title: Reference
+            type: number
+          - name: overallChi2
+            title: Overall χ²
+            type: number
+          - name: overallDf
+            title: Overall df
+            type: integer
+          - name: overallP
+            title: Overall p
+            type: number
+            format: zto,pvalue
+          - name: nlChi2
+            title: Non-linear χ²
+            type: number
+          - name: nlDf
+            title: Non-linear df
+            type: integer
+          - name: nlP
+            title: Non-linearity p
+            type: number
+            format: zto,pvalue
+
+    - name: rcsPlots
+      title: Dose-Response Curves (Odds Ratio)
+      type: Array
+      visible: (showRcsPlot && !is.null(rcsVars) && length(rcsVars) > 0)
+      template:
+          type: Image
+          width: 600
+          height: 450
+          renderFun: .rcsPlot
+      clearWith:
+          - dep
+          - refLevel
+          - covs
+          - rcsVars
+          - rcsKnots
+          - rcsRef
+          - rcsRefValue
+          - showRcsPlot
+          - rcsXRange
+          - rcsXMin
+          - rcsXMax
+          - rcsYLimit
+          - rcsYMin
+          - rcsYMax
+          - rcsLogY
+          - rcsShowRug
+          - palBrewer
+          - factors
+          - method
+          - firth
+          - elastic_alpha
+          - lasso_penalty
+          - group
+          - selgroup
+
     - name: rocTable
       title: ROC Quantitative Evaluation
       type: Table
@@ -139,6 +235,8 @@ items:
       clearWith:
           - dep
           - covs
+          - rcsVars
+          - rcsKnots
           - factors
           - method
           - firth
@@ -186,6 +284,8 @@ items:
       clearWith:
           - dep
           - covs
+          - rcsVars
+          - rcsKnots
           - factors
           - method
           - firth
@@ -211,6 +311,8 @@ items:
       clearWith:
           - dep
           - covs
+          - rcsVars
+          - rcsKnots
           - factors
           - method
           - firth
@@ -252,6 +354,8 @@ items:
       clearWith:
           - dep
           - covs
+          - rcsVars
+          - rcsKnots
           - factors
           - method
           - firth
@@ -289,6 +393,8 @@ items:
           - dep
           - refLevel
           - covs
+          - rcsVars
+          - rcsKnots
           - factors
           - method
           - firth
@@ -309,6 +415,8 @@ items:
           - dep
           - refLevel
           - covs
+          - rcsVars
+          - rcsKnots
           - factors
           - method
           - firth

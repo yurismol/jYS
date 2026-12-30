@@ -13,9 +13,10 @@ items:
     - name: multivariateTable
       title: Multivariate Tests
       type: Table
-      visible: true
+      visible: (dataFormat == 'wide')
       refs: [obrien1985, fox2019, olson1974]
       clearWith:
+          - dataFormat
           - rmCells
           - rmFactorName
           - between
@@ -56,9 +57,10 @@ items:
     - name: univariateTable
       title: Tests of Within-Subjects Effects
       type: Table
-      visible: (showUnivariate)
+      visible: (dataFormat == 'wide' && showUnivariate)
       refs: [greenhouse1959, huynh1976]
       clearWith:
+          - dataFormat
           - rmCells
           - rmFactorName
           - between
@@ -98,9 +100,10 @@ items:
     - name: sphericityTable
       title: Sphericity Tests & Epsilon Corrections
       type: Table
-      visible: (showSphericity)
+      visible: (dataFormat == 'wide' && showSphericity)
       refs: [obrien1985]
       clearWith:
+          - dataFormat
           - rmCells
           - rmFactorName
           - between
@@ -139,9 +142,10 @@ items:
     - name: profileTable
       title: Profile Analysis
       type: Table
-      visible: (showProfileAnalysis)
+      visible: (dataFormat == 'wide' && showProfileAnalysis)
       refs: [obrien1985]
       clearWith:
+          - dataFormat
           - rmCells
           - rmFactorName
           - between
@@ -176,8 +180,9 @@ items:
     - name: contrastsTable
       title: Within-Subjects Contrasts
       type: Table
-      visible: (showContrastsTable)
+      visible: (dataFormat == 'wide' && showContrastsTable)
       clearWith:
+          - dataFormat
           - rmCells
           - rmFactorName
           - between
@@ -211,9 +216,10 @@ items:
     - name: assumptionsTable
       title: Assumption Checks
       type: Table
-      visible: (showAssumptionChecks)
+      visible: (dataFormat == 'wide' && showAssumptionChecks)
       refs: [box1949, mardia1970]
       clearWith:
+          - dataFormat
           - rmCells
           - rmFactorName
           - between
@@ -245,8 +251,9 @@ items:
     - name: meansTable
       title: Descriptives
       type: Table
-      visible: (showMeansTable)
+      visible: (dataFormat == 'wide' && showMeansTable)
       clearWith:
+          - dataFormat
           - rmCells
           - rmFactorName
           - between
@@ -280,11 +287,12 @@ items:
     - name: profilePlot
       title: Trajectory Plot
       type: Image
-      visible: (showProfilePlot)
+      visible: (dataFormat == 'wide' && showProfilePlot)
       width: 650
       height: 450
       renderFun: .plotProfile
       clearWith:
+          - dataFormat
           - rmCells
           - rmFactorName
           - between
@@ -294,12 +302,13 @@ items:
     - name: hePlot
       title: Scatter with Data Ellipses
       type: Image
-      visible: (showHePlot)
+      visible: (dataFormat == 'wide' && showHePlot)
       requiresData: true
       width: 550
       height: 450
       renderFun: .plotHe
       clearWith:
+          - dataFormat
           - rmCells
           - rmFactorName
           - between
@@ -308,13 +317,262 @@ items:
     - name: outlierPlot
       title: Multivariate Outliers (Mahalanobis Distance)
       type: Image
-      visible: (showOutlierPlot)
+      visible: (dataFormat == 'wide' && showOutlierPlot)
       width: 550
       height: 400
       renderFun: .plotOutlier
       clearWith:
+          - dataFormat
           - rmCells
           - rmFactorName
           - between
           - covs
-...
+
+    - name: mmrmSection
+      title: Mixed Model for Repeated Measures (MMRM)
+      type: Group
+      visible: (showMmrm || dataFormat == 'long')
+      refs: [mallinckrodt2008, kenward1997, fai1996]
+      items:
+          - name: mmrmFitTable
+            title: MMRM Model Fit & Summary
+            type: Table
+            visible: (showMmrmFit && (showMmrm || dataFormat == 'long'))
+            clearWith:
+                - dataFormat
+                - rmCells
+                - rmFactorName
+                - mmrmDep
+                - mmrmVisit
+                - mmrmSubjectId
+                - between
+                - covs
+                - showMmrm
+                - mmrmCovStruct
+                - mmrmDfMethod
+                - mmrmCovByTime
+            columns:
+                - name: metric
+                  title: Metric
+                  type: text
+                - name: value
+                  title: Value
+                  type: text
+
+          - name: mmrmAnovaTable
+            title: Type III Tests of Fixed Effects (MMRM)
+            type: Table
+            visible: (showMmrmAnova && (showMmrm || dataFormat == 'long'))
+            clearWith:
+                - dataFormat
+                - rmCells
+                - rmFactorName
+                - mmrmDep
+                - mmrmVisit
+                - mmrmSubjectId
+                - between
+                - covs
+                - showMmrm
+                - mmrmCovStruct
+                - mmrmDfMethod
+                - mmrmCovByTime
+            columns:
+                - name: term
+                  title: Effect
+                  type: text
+                - name: f
+                  title: F
+                  type: number
+                - name: df1
+                  title: df1
+                  type: integer
+                - name: df2
+                  title: df2
+                  type: number
+                - name: p
+                  title: p
+                  type: number
+                  format: zto,pvalue
+
+          - name: mmrmParamsTable
+            title: Fixed Effects Parameter Estimates (MMRM)
+            type: Table
+            visible: (showMmrmParams && (showMmrm || dataFormat == 'long'))
+            clearWith:
+                - dataFormat
+                - rmCells
+                - rmFactorName
+                - mmrmDep
+                - mmrmVisit
+                - mmrmSubjectId
+                - between
+                - covs
+                - showMmrm
+                - mmrmCovStruct
+                - mmrmDfMethod
+                - mmrmCovByTime
+            columns:
+                - name: term
+                  title: Term
+                  type: text
+                - name: est
+                  title: Estimate
+                  type: number
+                - name: se
+                  title: SE
+                  type: number
+                - name: df
+                  title: df
+                  type: number
+                - name: t
+                  title: t
+                  type: number
+                - name: p
+                  title: p
+                  type: number
+                  format: zto,pvalue
+                - name: ciLower
+                  title: 95% CI Lower
+                  type: number
+                - name: ciUpper
+                  title: 95% CI Upper
+                  type: number
+
+          - name: mmrmEmmTable
+            title: Estimated Marginal Means (LS-Means)
+            type: Table
+            visible: (showMmrmEmm && (showMmrm || dataFormat == 'long'))
+            clearWith:
+                - dataFormat
+                - rmCells
+                - rmFactorName
+                - mmrmDep
+                - mmrmVisit
+                - mmrmSubjectId
+                - between
+                - covs
+                - showMmrm
+                - mmrmCovStruct
+                - mmrmDfMethod
+                - mmrmCovByTime
+            columns:
+                - name: group
+                  title: Group
+                  type: text
+                - name: time
+                  title: Time / Visit
+                  type: text
+                - name: n
+                  title: N
+                  type: integer
+                - name: mean
+                  title: LS-Mean
+                  type: number
+                - name: se
+                  title: SE
+                  type: number
+                - name: df
+                  title: df
+                  type: number
+                - name: ciLower
+                  title: 95% CI Lower
+                  type: number
+                - name: ciUpper
+                  title: 95% CI Upper
+                  type: number
+
+          - name: mmrmContrastsTable
+            title: Pairwise Comparisons (MMRM)
+            type: Table
+            visible: (showMmrmContrasts && (showMmrm || dataFormat == 'long'))
+            clearWith:
+                - dataFormat
+                - rmCells
+                - rmFactorName
+                - mmrmDep
+                - mmrmVisit
+                - mmrmSubjectId
+                - between
+                - covs
+                - showMmrm
+                - mmrmCovStruct
+                - mmrmDfMethod
+                - mmrmCovByTime
+                - mmrmPAdjust
+            columns:
+                - name: time
+                  title: Time / Visit
+                  type: text
+                - name: contrast
+                  title: Contrast
+                  type: text
+                - name: est
+                  title: Estimate
+                  type: number
+                - name: se
+                  title: SE
+                  type: number
+                - name: df
+                  title: df
+                  type: number
+                - name: t
+                  title: t
+                  type: number
+                - name: p
+                  title: p
+                  type: number
+                  format: zto,pvalue
+                - name: pAdj
+                  title: p adj.
+                  type: number
+                  format: zto,pvalue
+                - name: ciLower
+                  title: 95% CI Lower
+                  type: number
+                - name: ciUpper
+                  title: 95% CI Upper
+                  type: number
+
+          - name: mmrmCovTable
+            title: Estimated Residual Covariance / Correlation Matrix
+            type: Table
+            visible: (showMmrmCovMat && (showMmrm || dataFormat == 'long'))
+            clearWith:
+                - dataFormat
+                - rmCells
+                - rmFactorName
+                - mmrmDep
+                - mmrmVisit
+                - mmrmSubjectId
+                - between
+                - covs
+                - showMmrm
+                - mmrmCovStruct
+                - mmrmDfMethod
+                - mmrmCovByTime
+            columns:
+                - name: visit
+                  title: Visit
+                  type: text
+
+          - name: mmrmPlot
+            title: MMRM Trajectory Plot (LS-Means)
+            type: Image
+            visible: (showMmrmPlot && (showMmrm || dataFormat == 'long'))
+            width: 650
+            height: 450
+            renderFun: .plotMmrm
+            clearWith:
+                - dataFormat
+                - rmCells
+                - rmFactorName
+                - mmrmDep
+                - mmrmVisit
+                - mmrmSubjectId
+                - between
+                - covs
+                - showMmrm
+                - mmrmCovStruct
+                - mmrmDfMethod
+                - mmrmCovByTime
+                - plotError

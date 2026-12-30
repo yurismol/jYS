@@ -127,6 +127,16 @@ children:
         enable: ((design:independent || design:welch || design:paired || design:one_sample) && crt)
 
   - type: CollapseBox
+    label: Explanations & Methodology
+    collapsed: true
+    stretchFactor: 1
+    children:
+      - name: show_interpretation
+        type: CheckBox
+      - name: show_methodology
+        type: CheckBox
+
+  - type: CollapseBox
     label: Plots
     collapsed: false
     stretchFactor: 1

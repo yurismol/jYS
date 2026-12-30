@@ -114,13 +114,13 @@ items:
   - name: coxSection
     title: Cox Proportional Hazards Regression
     type: Group
-    visible: (showCox && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group)) || showTimeDepEffects))
+    visible: (showCox && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group)) || showTimeDepEffects))
     refs: [survival, cox1972, harrell2015, therneau2000]
     items:
       - name: coxFitTable
         title: Cox Model Fit Statistics
         type: Table
-        visible: (showCox && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))
+        visible: (showCox && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))
         clearWith:
           - elapsed
           - tstart
@@ -128,6 +128,8 @@ items:
           - statusEvent
           - group
           - covariates
+          - rcsVars
+          - rcsKnots
           - subjectId
           - coxFirth
         columns:
@@ -148,7 +150,7 @@ items:
       - name: coxCoefTable
         title: Cox Regression Coefficients
         type: Table
-        visible: (showCox && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))
+        visible: (showCox && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))
         clearWith:
           - elapsed
           - tstart
@@ -156,6 +158,8 @@ items:
           - statusEvent
           - group
           - covariates
+          - rcsVars
+          - rcsKnots
           - subjectId
           - coxFirth
         columns:
@@ -197,6 +201,8 @@ items:
           - subjectId
           - group
           - covariates
+          - rcsVars
+          - rcsKnots
           - timeDepVars
           - timeDepFunc
         columns:
@@ -232,7 +238,7 @@ items:
         width: 500
         height: 400
         renderFun: .coxForestPlot
-        visible: (showCox && coxForest && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))
+        visible: (showCox && coxForest && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))
         clearWith:
           - elapsed
           - tstart
@@ -240,13 +246,15 @@ items:
           - statusEvent
           - group
           - covariates
+          - rcsVars
+          - rcsKnots
           - subjectId
           - coxFirth
 
       - name: coxAssumpTable
         title: Proportional Hazards Assumption (Schoenfeld Residuals Test)
         type: Table
-        visible: (showCox && coxAssump && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))
+        visible: (showCox && coxAssump && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))
         clearWith:
           - elapsed
           - tstart
@@ -254,6 +262,8 @@ items:
           - statusEvent
           - group
           - covariates
+          - rcsVars
+          - rcsKnots
           - subjectId
           - coxFirth
         columns:
@@ -274,7 +284,7 @@ items:
       - name: schoenfeldPlots
         title: Schoenfeld Residuals Plots
         type: Array
-        visible: (showCox && showSchoenfeldPlot && coxAssump && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))
+        visible: (showCox && showSchoenfeldPlot && coxAssump && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))
         clearWith:
           - elapsed
           - tstart
@@ -282,6 +292,8 @@ items:
           - statusEvent
           - group
           - covariates
+          - rcsVars
+          - rcsKnots
           - subjectId
           - coxAssump
           - showSchoenfeldPlot
@@ -299,9 +311,119 @@ items:
             - statusEvent
             - group
             - covariates
+            - rcsVars
+            - rcsKnots
             - subjectId
             - coxAssump
             - showSchoenfeldPlot
+            - coxFirth
+
+      - name: coxRcsTable
+        title: Restricted Cubic Splines – Non-linearity Test (Cox)
+        type: Table
+        visible: (showCox && !is.null(rcsVars) && length(rcsVars) > 0)
+        refs: [survival, cox1972, harrell2015]
+        clearWith:
+          - elapsed
+          - tstart
+          - status
+          - statusEvent
+          - group
+          - covariates
+          - rcsVars
+          - rcsKnots
+          - rcsRef
+          - rcsRefValue
+          - subjectId
+          - coxFirth
+        columns:
+          - name: var
+            title: Predictor
+            type: text
+          - name: knots
+            title: Knots (k)
+            type: integer
+          - name: knotPos
+            title: Knot Positions
+            type: text
+          - name: refVal
+            title: Reference
+            type: number
+          - name: overallChi2
+            title: Overall χ²
+            type: number
+          - name: overallDf
+            title: Overall df
+            type: integer
+          - name: overallP
+            title: Overall p
+            type: number
+            format: zto,pvalue
+          - name: nlChi2
+            title: Non-linear χ²
+            type: number
+          - name: nlDf
+            title: Non-linear df
+            type: integer
+          - name: nlP
+            title: Non-linearity p
+            type: number
+            format: zto,pvalue
+
+      - name: coxRcsPlots
+        title: Dose-Response Curves – Hazard Ratio
+        type: Array
+        visible: (showCox && showRcsPlot && !is.null(rcsVars) && length(rcsVars) > 0)
+        clearWith:
+          - elapsed
+          - tstart
+          - status
+          - statusEvent
+          - group
+          - covariates
+          - rcsVars
+          - rcsKnots
+          - rcsRef
+          - rcsRefValue
+          - showRcsPlot
+          - rcsXRange
+          - rcsXMin
+          - rcsXMax
+          - rcsYLimit
+          - rcsYMin
+          - rcsYMax
+          - rcsLogY
+          - rcsShowRug
+          - palBrewer
+          - subjectId
+          - coxFirth
+        template:
+          title: $key
+          type: Image
+          width: 600
+          height: 450
+          renderFun: .coxRcsPlot
+          clearWith:
+            - elapsed
+            - tstart
+            - status
+            - statusEvent
+            - group
+            - covariates
+            - rcsVars
+            - rcsKnots
+            - rcsRef
+            - rcsRefValue
+            - rcsXRange
+            - rcsXMin
+            - rcsXMax
+            - rcsYLimit
+            - rcsYMin
+            - rcsYMax
+            - rcsLogY
+            - rcsShowRug
+            - palBrewer
+            - subjectId
             - coxFirth
 
   - name: adjSection
@@ -322,8 +444,11 @@ items:
           - compEvent
           - compCensor
           - showCompRisks
+          - adjCompRisks
           - group
           - covariates
+          - rcsVars
+          - rcsKnots
           - subjectId
           - adjExposure
           - kmMaxTime
@@ -340,10 +465,11 @@ items:
           - name: cif
             title: Adjusted CIF (τ)
             type: number
-            visible: false
+            visible: (showCompRisks || adjCompRisks)
           - name: median
             title: Adjusted Median Survival
             type: number
+            visible: (showCompRisks == FALSE && adjCompRisks == FALSE)
           - name: rmst
             title: Adjusted RMST
             type: number
@@ -360,8 +486,11 @@ items:
           - compEvent
           - compCensor
           - showCompRisks
+          - adjCompRisks
           - group
           - covariates
+          - rcsVars
+          - rcsKnots
           - subjectId
           - adjExposure
           - adjTable
@@ -382,7 +511,7 @@ items:
           - name: nCompEvent
             title: Competing Events
             type: integer
-            visible: false
+            visible: (showCompRisks || adjCompRisks)
 
       - name: adjPlot
         title: Adjusted Survival Curves (Direct / G-computation)
@@ -399,8 +528,11 @@ items:
           - compEvent
           - compCensor
           - showCompRisks
+          - adjCompRisks
           - group
           - covariates
+          - rcsVars
+          - rcsKnots
           - subjectId
           - adjExposure
           - adjCI
@@ -503,7 +635,7 @@ items:
       - name: fineGrayTable
         title: Fine-Gray Subdistribution Hazard Regression
         type: Table
-        visible: (showCompRisks && showFineGray && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))
+        visible: (showCompRisks && showFineGray && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))
         refs: [survival, finegray1999]
         clearWith:
           - elapsed
@@ -514,6 +646,8 @@ items:
           - compCensor
           - group
           - covariates
+          - rcsVars
+          - rcsKnots
           - subjectId
         columns:
           - name: var
@@ -545,7 +679,7 @@ items:
       - name: fgRiskTable
         title: Fine-Gray Risk Table (Observed)
         type: Table
-        visible: (showCompRisks && showFineGray && showFgRiskTable && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))
+        visible: (showCompRisks && showFineGray && showFgRiskTable && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))
         clearWith:
           - elapsed
           - tstart
@@ -555,6 +689,8 @@ items:
           - compCensor
           - group
           - covariates
+          - rcsVars
+          - rcsKnots
           - subjectId
           - kmMaxTime
           - showFgRiskTable
@@ -574,6 +710,117 @@ items:
           - name: nCompEvent
             title: Competing Events
             type: integer
+
+      - name: fgRcsTable
+        title: Restricted Cubic Splines – Non-linearity Test (Fine-Gray)
+        type: Table
+        visible: (showCompRisks && showFineGray && !is.null(rcsVars) && length(rcsVars) > 0)
+        refs: [survival, finegray1999, harrell2015]
+        clearWith:
+          - elapsed
+          - tstart
+          - status
+          - statusEvent
+          - compEvent
+          - compCensor
+          - group
+          - covariates
+          - rcsVars
+          - rcsKnots
+          - rcsRef
+          - rcsRefValue
+          - subjectId
+        columns:
+          - name: var
+            title: Predictor
+            type: text
+          - name: knots
+            title: Knots (k)
+            type: integer
+          - name: knotPos
+            title: Knot Positions
+            type: text
+          - name: refVal
+            title: Reference
+            type: number
+          - name: overallChi2
+            title: Overall χ²
+            type: number
+          - name: overallDf
+            title: Overall df
+            type: integer
+          - name: overallP
+            title: Overall p
+            type: number
+            format: zto,pvalue
+          - name: nlChi2
+            title: Non-linear χ²
+            type: number
+          - name: nlDf
+            title: Non-linear df
+            type: integer
+          - name: nlP
+            title: Non-linearity p
+            type: number
+            format: zto,pvalue
+
+      - name: fgRcsPlots
+        title: Dose-Response Curves – Subdistribution Hazard Ratio
+        type: Array
+        visible: (showCompRisks && showFineGray && showRcsPlot && !is.null(rcsVars) && length(rcsVars) > 0)
+        clearWith:
+          - elapsed
+          - tstart
+          - status
+          - statusEvent
+          - compEvent
+          - compCensor
+          - group
+          - covariates
+          - rcsVars
+          - rcsKnots
+          - rcsRef
+          - rcsRefValue
+          - showRcsPlot
+          - rcsXRange
+          - rcsXMin
+          - rcsXMax
+          - rcsYLimit
+          - rcsYMin
+          - rcsYMax
+          - rcsLogY
+          - rcsShowRug
+          - palBrewer
+          - subjectId
+        template:
+          title: $key
+          type: Image
+          width: 600
+          height: 450
+          renderFun: .fgRcsPlot
+          clearWith:
+            - elapsed
+            - tstart
+            - status
+            - statusEvent
+            - compEvent
+            - compCensor
+            - group
+            - covariates
+            - rcsVars
+            - rcsKnots
+            - rcsRef
+            - rcsRefValue
+            - rcsXRange
+            - rcsXMin
+            - rcsXMax
+            - rcsYLimit
+            - rcsYMin
+            - rcsYMax
+            - rcsLogY
+            - rcsShowRug
+            - palBrewer
+            - subjectId
 
   - name: rocSection
     title: Time-dependent ROC Analysis

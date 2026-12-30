@@ -58,6 +58,8 @@ children:
       - type: CheckBox
         name: showAvoidedPlot
       - type: CheckBox
+        name: showImpactPlot
+      - type: CheckBox
         name: showDcaTable
       - type: CheckBox
         name: showWindowTable

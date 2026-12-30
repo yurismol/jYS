@@ -357,6 +357,17 @@ refs:
         pages: i6
         url: https://doi.org/10.1136/bmj.i6
 
+    kerr2016:
+        type: 'article'
+        author: Kerr, K. F., Brown, M. D., Zhu, K., & Janes, H.
+        year: 2016
+        title: "Assessing the Clinical Impact of Risk Prediction Models With Decision Curves: Guidance for Correct Interpretation and Appropriate Use"
+        publisher: "Journal of Clinical Oncology"
+        volume: 34
+        issue: 21
+        pages: 2534–2540
+        url: https://doi.org/10.1200/JCO.2015.65.5654
+
     aalen1978:
         type: 'article'
         author: Aalen, O. O., & Johansen, S.
@@ -640,6 +651,102 @@ refs:
         issue: 1
         pages: 127–139
         url: https://doi.org/10.1080/03610929108830487
+
+    hodges_1956:
+        type: 'article'
+        author: Hodges, J. L., & Lehmann, E. L.
+        year: 1956
+        title: "The efficiency of some nonparametric competitors of the t-test"
+        publisher: "The Annals of Mathematical Statistics"
+        volume: 27
+        issue: 2
+        pages: 324–335
+        url: https://doi.org/10.1214/aoms/1177728261
+
+    guenther_1981:
+        type: 'article'
+        author: Guenther, W. C.
+        year: 1981
+        title: "Sample size formulas for normal theory t tests"
+        publisher: "The American Statistician"
+        volume: 35
+        issue: 4
+        pages: 243–244
+        url: https://doi.org/10.1080/00031305.1981.10479365
+
+    fieller_1957:
+        type: 'article'
+        author: Fieller, E. C., Hartley, H. O., & Pearson, E. S.
+        year: 1957
+        title: "Tests for rank correlation coefficients. I"
+        publisher: "Biometrika"
+        volume: 44
+        issue: 3/4
+        pages: 470–481
+        url: https://doi.org/10.1093/biomet/44.3-4.470
+
+    schoenfeld_1983:
+        type: 'article'
+        author: Schoenfeld, D. A.
+        year: 1983
+        title: "Sample-size formula for the proportional-hazards regression model"
+        publisher: "Biometrics"
+        volume: 39
+        issue: 2
+        pages: 499–503
+        url: https://doi.org/10.2307/2531021
+
+    demidenko_2007:
+        type: 'article'
+        author: Demidenko, E.
+        year: 2007
+        title: "Sample size determination for logistic regression revisited"
+        publisher: "Statistics in Medicine"
+        volume: 26
+        issue: 18
+        pages: 3385–3397
+        url: https://doi.org/10.1002/sim.2771
+
+    donner_2000:
+        type: 'book'
+        author: Donner, A., & Klar, N.
+        year: 2000
+        title: "Design and Analysis of Cluster Randomization Trials in Health Research"
+        publisher: Arnold
+
+    mallinckrodt2008:
+        type: 'article'
+        author: Mallinckrodt, C. H., Lane, P. W., Schnell, D., Peng, Y., & Mancuso, J. P.
+        year: 2008
+        title: "Recommendations for the Primary Analysis of Continuous Endpoints in Longitudinal Clinical Trials"
+        publisher: "Drug Information Journal"
+        volume: 42
+        issue: 4
+        pages: 303–319
+        url: https://doi.org/10.1177/009286150804200402
+
+    kenward1997:
+        type: 'article'
+        author: Kenward, M. G., & Roger, J. H.
+        year: 1997
+        title: "Small Sample Inference for Fixed Effects from Restricted Maximum Likelihood"
+        publisher: "Biometrics"
+        volume: 53
+        issue: 3
+        pages: 983–997
+        url: https://doi.org/10.2307/2533558
+
+    fai1996:
+        type: 'article'
+        author: Fai, A. H.-T., & Cornelius, P. L.
+        year: 1996
+        title: "Approximate F-tests of multiple degree of freedom hypotheses in generalized least squares analyses of unbalanced split-plot experiments"
+        publisher: "Journal of Statistical Computation and Simulation"
+        volume: 54
+        issue: 4
+        pages: 363–378
+        url: https://doi.org/10.1080/00949659608811740
+
 
 
 

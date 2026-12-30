@@ -30,7 +30,9 @@ mPWROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             crt = FALSE,
             cluster_size = 10,
             icc = 0.05,
-            power_es_alpha_curve = FALSE, ...) {
+            power_es_alpha_curve = FALSE,
+            show_interpretation = TRUE,
+            show_methodology = TRUE, ...) {
 
             super$initialize(
                 package="jYS",
@@ -182,6 +184,14 @@ mPWROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 "power_es_alpha_curve",
                 power_es_alpha_curve,
                 default=FALSE)
+            private$..show_interpretation <- jmvcore::OptionBool$new(
+                "show_interpretation",
+                show_interpretation,
+                default=TRUE)
+            private$..show_methodology <- jmvcore::OptionBool$new(
+                "show_methodology",
+                show_methodology,
+                default=TRUE)
 
             self$.addOption(private$..calc)
             self$.addOption(private$..design)
@@ -208,6 +218,8 @@ mPWROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..cluster_size)
             self$.addOption(private$..icc)
             self$.addOption(private$..power_es_alpha_curve)
+            self$.addOption(private$..show_interpretation)
+            self$.addOption(private$..show_methodology)
         }),
     active = list(
         calc = function() private$..calc$value,
@@ -234,7 +246,9 @@ mPWROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         crt = function() private$..crt$value,
         cluster_size = function() private$..cluster_size$value,
         icc = function() private$..icc$value,
-        power_es_alpha_curve = function() private$..power_es_alpha_curve$value),
+        power_es_alpha_curve = function() private$..power_es_alpha_curve$value,
+        show_interpretation = function() private$..show_interpretation$value,
+        show_methodology = function() private$..show_methodology$value),
     private = list(
         ..calc = NA,
         ..design = NA,
@@ -260,7 +274,9 @@ mPWROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..crt = NA,
         ..cluster_size = NA,
         ..icc = NA,
-        ..power_es_alpha_curve = NA)
+        ..power_es_alpha_curve = NA,
+        ..show_interpretation = NA,
+        ..show_methodology = NA)
 )
 
 mPWRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
@@ -268,6 +284,8 @@ mPWRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
     inherit = jmvcore::Group,
     active = list(
         powerTable = function() private$.items[["powerTable"]],
+        interpretationHtml = function() private$.items[["interpretationHtml"]],
+        methodologyHtml = function() private$.items[["methodologyHtml"]],
         plot = function() private$.items[["plot"]],
         powerCurve = function() private$.items[["powerCurve"]],
         powerEsCurve = function() private$.items[["powerEsCurve"]],
@@ -374,6 +392,60 @@ mPWRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         `title`="Alternative", 
                         `type`="text", 
                         `superTitle`="User Defined"))))
+            self$add(jmvcore::Html$new(
+                options=options,
+                name="interpretationHtml",
+                title="Result Interpretation & Option Guide",
+                visible="(show_interpretation)",
+                clearWith=list(
+                    "calc",
+                    "design",
+                    "es",
+                    "power",
+                    "n",
+                    "alt",
+                    "alpha",
+                    "n_ratio",
+                    "var_ratio",
+                    "k_total",
+                    "k_tested",
+                    "base_prob",
+                    "r2_predictor",
+                    "df_chisq",
+                    "factor_levels",
+                    "k_covariates",
+                    "margin",
+                    "crt",
+                    "cluster_size",
+                    "icc",
+                    "show_interpretation")))
+            self$add(jmvcore::Html$new(
+                options=options,
+                name="methodologyHtml",
+                title="Methodological Rationale & Assumptions",
+                visible="(show_methodology)",
+                clearWith=list(
+                    "calc",
+                    "design",
+                    "es",
+                    "power",
+                    "n",
+                    "alt",
+                    "alpha",
+                    "n_ratio",
+                    "var_ratio",
+                    "k_total",
+                    "k_tested",
+                    "base_prob",
+                    "r2_predictor",
+                    "df_chisq",
+                    "factor_levels",
+                    "k_covariates",
+                    "margin",
+                    "crt",
+                    "cluster_size",
+                    "icc",
+                    "show_methodology")))
             self$add(jmvcore::Image$new(
                 options=options,
                 name="plot",
@@ -569,9 +641,13 @@ mPWRBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param cluster_size .
 #' @param icc .
 #' @param power_es_alpha_curve .
+#' @param show_interpretation .
+#' @param show_methodology .
 #' @return A results object containing:
 #' \tabular{llllll}{
 #'   \code{results$powerTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$interpretationHtml} \tab \tab \tab \tab \tab a html \cr
+#'   \code{results$methodologyHtml} \tab \tab \tab \tab \tab a html \cr
 #'   \code{results$plot} \tab \tab \tab \tab \tab an image \cr
 #'   \code{results$powerCurve} \tab \tab \tab \tab \tab an image \cr
 #'   \code{results$powerEsCurve} \tab \tab \tab \tab \tab an image \cr
@@ -611,7 +687,9 @@ mPWR <- function(
     crt = FALSE,
     cluster_size = 10,
     icc = 0.05,
-    power_es_alpha_curve = FALSE) {
+    power_es_alpha_curve = FALSE,
+    show_interpretation = TRUE,
+    show_methodology = TRUE) {
 
     if ( ! requireNamespace("jmvcore", quietly=TRUE))
         stop("mPWR requires jmvcore to be installed (restart may be required)")
@@ -642,7 +720,9 @@ mPWR <- function(
         crt = crt,
         cluster_size = cluster_size,
         icc = icc,
-        power_es_alpha_curve = power_es_alpha_curve)
+        power_es_alpha_curve = power_es_alpha_curve,
+        show_interpretation = show_interpretation,
+        show_methodology = show_methodology)
 
     analysis <- mPWRClass$new(
         options = options,

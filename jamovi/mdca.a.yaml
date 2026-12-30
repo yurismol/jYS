@@ -92,6 +92,11 @@ options:
       type: Bool
       default: true
 
+    - name: showImpactPlot
+      title: Clinical Impact Curve
+      type: Bool
+      default: false
+
     - name: showCalTable
       title: Model Calibration Table
       type: Bool

@@ -13,6 +13,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             subjectId = NULL,
             group = NULL,
             covariates = NULL,
+            rcsVars = NULL,
             timeDepVars = NULL,
             showKm = TRUE,
             kmPlot = TRUE,
@@ -28,6 +29,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             showSchoenfeldPlot = FALSE,
             showAdjCurves = FALSE,
             adjExposure = NULL,
+            adjCompRisks = FALSE,
             adjCI = FALSE,
             adjTable = TRUE,
             showTimeDepEffects = FALSE,
@@ -47,7 +49,19 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             rocCI = TRUE,
             rocWidth = 95,
             rocPlot = FALSE,
-            palBrewer = "none", ...) {
+            palBrewer = "none",
+            rcsKnots = "k4",
+            rcsRef = "median",
+            rcsRefValue = "",
+            showRcsPlot = TRUE,
+            rcsXRange = "p25_975",
+            rcsXMin = "",
+            rcsXMax = "",
+            rcsYLimit = FALSE,
+            rcsYMin = 0.2,
+            rcsYMax = 5,
+            rcsLogY = FALSE,
+            rcsShowRug = TRUE, ...) {
 
             super$initialize(
                 package="jYS",
@@ -118,6 +132,15 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 permitted=list(
                     "numeric",
                     "factor"))
+            private$..rcsVars <- jmvcore::OptionVariables$new(
+                "rcsVars",
+                rcsVars,
+                required=FALSE,
+                suggested=list(
+                    "continuous"),
+                permitted=list(
+                    "numeric"),
+                default=NULL)
             private$..timeDepVars <- jmvcore::OptionVariables$new(
                 "timeDepVars",
                 timeDepVars,
@@ -194,6 +217,10 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "ordinal"),
                 permitted=list(
                     "factor"))
+            private$..adjCompRisks <- jmvcore::OptionBool$new(
+                "adjCompRisks",
+                adjCompRisks,
+                default=FALSE)
             private$..adjCI <- jmvcore::OptionBool$new(
                 "adjCI",
                 adjCI,
@@ -292,6 +319,69 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "Set2",
                     "Set3"),
                 default="none")
+            private$..rcsKnots <- jmvcore::OptionList$new(
+                "rcsKnots",
+                rcsKnots,
+                options=list(
+                    "k3",
+                    "k4",
+                    "k5"),
+                default="k4")
+            private$..rcsRef <- jmvcore::OptionList$new(
+                "rcsRef",
+                rcsRef,
+                options=list(
+                    "median",
+                    "mean",
+                    "custom"),
+                default="median")
+            private$..rcsRefValue <- jmvcore::OptionString$new(
+                "rcsRefValue",
+                rcsRefValue,
+                default="")
+            private$..showRcsPlot <- jmvcore::OptionBool$new(
+                "showRcsPlot",
+                showRcsPlot,
+                default=TRUE)
+            private$..rcsXRange <- jmvcore::OptionList$new(
+                "rcsXRange",
+                rcsXRange,
+                options=list(
+                    "p25_975",
+                    "p01_99",
+                    "full",
+                    "custom"),
+                default="p25_975")
+            private$..rcsXMin <- jmvcore::OptionString$new(
+                "rcsXMin",
+                rcsXMin,
+                default="")
+            private$..rcsXMax <- jmvcore::OptionString$new(
+                "rcsXMax",
+                rcsXMax,
+                default="")
+            private$..rcsYLimit <- jmvcore::OptionBool$new(
+                "rcsYLimit",
+                rcsYLimit,
+                default=FALSE)
+            private$..rcsYMin <- jmvcore::OptionNumber$new(
+                "rcsYMin",
+                rcsYMin,
+                default=0.2,
+                min=0.001)
+            private$..rcsYMax <- jmvcore::OptionNumber$new(
+                "rcsYMax",
+                rcsYMax,
+                default=5,
+                min=0.05)
+            private$..rcsLogY <- jmvcore::OptionBool$new(
+                "rcsLogY",
+                rcsLogY,
+                default=FALSE)
+            private$..rcsShowRug <- jmvcore::OptionBool$new(
+                "rcsShowRug",
+                rcsShowRug,
+                default=TRUE)
 
             self$.addOption(private$..elapsed)
             self$.addOption(private$..tstart)
@@ -300,6 +390,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..subjectId)
             self$.addOption(private$..group)
             self$.addOption(private$..covariates)
+            self$.addOption(private$..rcsVars)
             self$.addOption(private$..timeDepVars)
             self$.addOption(private$..showKm)
             self$.addOption(private$..kmPlot)
@@ -315,6 +406,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..showSchoenfeldPlot)
             self$.addOption(private$..showAdjCurves)
             self$.addOption(private$..adjExposure)
+            self$.addOption(private$..adjCompRisks)
             self$.addOption(private$..adjCI)
             self$.addOption(private$..adjTable)
             self$.addOption(private$..showTimeDepEffects)
@@ -335,6 +427,18 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..rocWidth)
             self$.addOption(private$..rocPlot)
             self$.addOption(private$..palBrewer)
+            self$.addOption(private$..rcsKnots)
+            self$.addOption(private$..rcsRef)
+            self$.addOption(private$..rcsRefValue)
+            self$.addOption(private$..showRcsPlot)
+            self$.addOption(private$..rcsXRange)
+            self$.addOption(private$..rcsXMin)
+            self$.addOption(private$..rcsXMax)
+            self$.addOption(private$..rcsYLimit)
+            self$.addOption(private$..rcsYMin)
+            self$.addOption(private$..rcsYMax)
+            self$.addOption(private$..rcsLogY)
+            self$.addOption(private$..rcsShowRug)
         }),
     active = list(
         elapsed = function() private$..elapsed$value,
@@ -344,6 +448,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         subjectId = function() private$..subjectId$value,
         group = function() private$..group$value,
         covariates = function() private$..covariates$value,
+        rcsVars = function() private$..rcsVars$value,
         timeDepVars = function() private$..timeDepVars$value,
         showKm = function() private$..showKm$value,
         kmPlot = function() private$..kmPlot$value,
@@ -359,6 +464,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         showSchoenfeldPlot = function() private$..showSchoenfeldPlot$value,
         showAdjCurves = function() private$..showAdjCurves$value,
         adjExposure = function() private$..adjExposure$value,
+        adjCompRisks = function() private$..adjCompRisks$value,
         adjCI = function() private$..adjCI$value,
         adjTable = function() private$..adjTable$value,
         showTimeDepEffects = function() private$..showTimeDepEffects$value,
@@ -378,7 +484,19 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         rocCI = function() private$..rocCI$value,
         rocWidth = function() private$..rocWidth$value,
         rocPlot = function() private$..rocPlot$value,
-        palBrewer = function() private$..palBrewer$value),
+        palBrewer = function() private$..palBrewer$value,
+        rcsKnots = function() private$..rcsKnots$value,
+        rcsRef = function() private$..rcsRef$value,
+        rcsRefValue = function() private$..rcsRefValue$value,
+        showRcsPlot = function() private$..showRcsPlot$value,
+        rcsXRange = function() private$..rcsXRange$value,
+        rcsXMin = function() private$..rcsXMin$value,
+        rcsXMax = function() private$..rcsXMax$value,
+        rcsYLimit = function() private$..rcsYLimit$value,
+        rcsYMin = function() private$..rcsYMin$value,
+        rcsYMax = function() private$..rcsYMax$value,
+        rcsLogY = function() private$..rcsLogY$value,
+        rcsShowRug = function() private$..rcsShowRug$value),
     private = list(
         ..elapsed = NA,
         ..tstart = NA,
@@ -387,6 +505,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..subjectId = NA,
         ..group = NA,
         ..covariates = NA,
+        ..rcsVars = NA,
         ..timeDepVars = NA,
         ..showKm = NA,
         ..kmPlot = NA,
@@ -402,6 +521,7 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..showSchoenfeldPlot = NA,
         ..showAdjCurves = NA,
         ..adjExposure = NA,
+        ..adjCompRisks = NA,
         ..adjCI = NA,
         ..adjTable = NA,
         ..showTimeDepEffects = NA,
@@ -421,7 +541,19 @@ mSRVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..rocCI = NA,
         ..rocWidth = NA,
         ..rocPlot = NA,
-        ..palBrewer = NA)
+        ..palBrewer = NA,
+        ..rcsKnots = NA,
+        ..rcsRef = NA,
+        ..rcsRefValue = NA,
+        ..showRcsPlot = NA,
+        ..rcsXRange = NA,
+        ..rcsXMin = NA,
+        ..rcsXMax = NA,
+        ..rcsYLimit = NA,
+        ..rcsYMin = NA,
+        ..rcsYMax = NA,
+        ..rcsLogY = NA,
+        ..rcsShowRug = NA)
 )
 
 mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
@@ -581,7 +713,9 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     timeDepTable = function() private$.items[["timeDepTable"]],
                     coxForestPlot = function() private$.items[["coxForestPlot"]],
                     coxAssumpTable = function() private$.items[["coxAssumpTable"]],
-                    schoenfeldPlots = function() private$.items[["schoenfeldPlots"]]),
+                    schoenfeldPlots = function() private$.items[["schoenfeldPlots"]],
+                    coxRcsTable = function() private$.items[["coxRcsTable"]],
+                    coxRcsPlots = function() private$.items[["coxRcsPlots"]]),
                 private = list(),
                 public=list(
                     initialize=function(options) {
@@ -598,7 +732,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                             options=options,
                             name="coxFitTable",
                             title="Cox Model Fit Statistics",
-                            visible="(showCox && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))",
+                            visible="(showCox && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))",
                             clearWith=list(
                                 "elapsed",
                                 "tstart",
@@ -606,6 +740,8 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "statusEvent",
                                 "group",
                                 "covariates",
+                                "rcsVars",
+                                "rcsKnots",
                                 "subjectId",
                                 "coxFirth"),
                             columns=list(
@@ -630,7 +766,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                             options=options,
                             name="coxCoefTable",
                             title="Cox Regression Coefficients",
-                            visible="(showCox && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))",
+                            visible="(showCox && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))",
                             clearWith=list(
                                 "elapsed",
                                 "tstart",
@@ -638,6 +774,8 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "statusEvent",
                                 "group",
                                 "covariates",
+                                "rcsVars",
+                                "rcsKnots",
                                 "subjectId",
                                 "coxFirth"),
                             columns=list(
@@ -687,6 +825,8 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "subjectId",
                                 "group",
                                 "covariates",
+                                "rcsVars",
+                                "rcsKnots",
                                 "timeDepVars",
                                 "timeDepFunc"),
                             columns=list(
@@ -730,7 +870,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                             width=500,
                             height=400,
                             renderFun=".coxForestPlot",
-                            visible="(showCox && coxForest && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))",
+                            visible="(showCox && coxForest && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))",
                             clearWith=list(
                                 "elapsed",
                                 "tstart",
@@ -738,13 +878,15 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "statusEvent",
                                 "group",
                                 "covariates",
+                                "rcsVars",
+                                "rcsKnots",
                                 "subjectId",
                                 "coxFirth")))
                         self$add(jmvcore::Table$new(
                             options=options,
                             name="coxAssumpTable",
                             title="Proportional Hazards Assumption (Schoenfeld Residuals Test)",
-                            visible="(showCox && coxAssump && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))",
+                            visible="(showCox && coxAssump && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))",
                             clearWith=list(
                                 "elapsed",
                                 "tstart",
@@ -752,6 +894,8 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "statusEvent",
                                 "group",
                                 "covariates",
+                                "rcsVars",
+                                "rcsKnots",
                                 "subjectId",
                                 "coxFirth"),
                             columns=list(
@@ -776,7 +920,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                             options=options,
                             name="schoenfeldPlots",
                             title="Schoenfeld Residuals Plots",
-                            visible="(showCox && showSchoenfeldPlot && coxAssump && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))",
+                            visible="(showCox && showSchoenfeldPlot && coxAssump && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))",
                             clearWith=list(
                                 "elapsed",
                                 "tstart",
@@ -784,6 +928,8 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "statusEvent",
                                 "group",
                                 "covariates",
+                                "rcsVars",
+                                "rcsKnots",
                                 "subjectId",
                                 "coxAssump",
                                 "showSchoenfeldPlot",
@@ -801,9 +947,132 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                     "statusEvent",
                                     "group",
                                     "covariates",
+                                    "rcsVars",
+                                    "rcsKnots",
                                     "subjectId",
                                     "coxAssump",
                                     "showSchoenfeldPlot",
+                                    "coxFirth"))))
+                        self$add(jmvcore::Table$new(
+                            options=options,
+                            name="coxRcsTable",
+                            title="Restricted Cubic Splines \u2013 Non-linearity Test (Cox)",
+                            visible="(showCox && !is.null(rcsVars) && length(rcsVars) > 0)",
+                            refs=list(
+                                "survival",
+                                "cox1972",
+                                "harrell2015"),
+                            clearWith=list(
+                                "elapsed",
+                                "tstart",
+                                "status",
+                                "statusEvent",
+                                "group",
+                                "covariates",
+                                "rcsVars",
+                                "rcsKnots",
+                                "rcsRef",
+                                "rcsRefValue",
+                                "subjectId",
+                                "coxFirth"),
+                            columns=list(
+                                list(
+                                    `name`="var", 
+                                    `title`="Predictor", 
+                                    `type`="text"),
+                                list(
+                                    `name`="knots", 
+                                    `title`="Knots (k)", 
+                                    `type`="integer"),
+                                list(
+                                    `name`="knotPos", 
+                                    `title`="Knot Positions", 
+                                    `type`="text"),
+                                list(
+                                    `name`="refVal", 
+                                    `title`="Reference", 
+                                    `type`="number"),
+                                list(
+                                    `name`="overallChi2", 
+                                    `title`="Overall \u03C7\u00B2", 
+                                    `type`="number"),
+                                list(
+                                    `name`="overallDf", 
+                                    `title`="Overall df", 
+                                    `type`="integer"),
+                                list(
+                                    `name`="overallP", 
+                                    `title`="Overall p", 
+                                    `type`="number", 
+                                    `format`="zto,pvalue"),
+                                list(
+                                    `name`="nlChi2", 
+                                    `title`="Non-linear \u03C7\u00B2", 
+                                    `type`="number"),
+                                list(
+                                    `name`="nlDf", 
+                                    `title`="Non-linear df", 
+                                    `type`="integer"),
+                                list(
+                                    `name`="nlP", 
+                                    `title`="Non-linearity p", 
+                                    `type`="number", 
+                                    `format`="zto,pvalue"))))
+                        self$add(jmvcore::Array$new(
+                            options=options,
+                            name="coxRcsPlots",
+                            title="Dose-Response Curves \u2013 Hazard Ratio",
+                            visible="(showCox && showRcsPlot && !is.null(rcsVars) && length(rcsVars) > 0)",
+                            clearWith=list(
+                                "elapsed",
+                                "tstart",
+                                "status",
+                                "statusEvent",
+                                "group",
+                                "covariates",
+                                "rcsVars",
+                                "rcsKnots",
+                                "rcsRef",
+                                "rcsRefValue",
+                                "showRcsPlot",
+                                "rcsXRange",
+                                "rcsXMin",
+                                "rcsXMax",
+                                "rcsYLimit",
+                                "rcsYMin",
+                                "rcsYMax",
+                                "rcsLogY",
+                                "rcsShowRug",
+                                "palBrewer",
+                                "subjectId",
+                                "coxFirth"),
+                            template=jmvcore::Image$new(
+                                options=options,
+                                title="$key",
+                                width=600,
+                                height=450,
+                                renderFun=".coxRcsPlot",
+                                clearWith=list(
+                                    "elapsed",
+                                    "tstart",
+                                    "status",
+                                    "statusEvent",
+                                    "group",
+                                    "covariates",
+                                    "rcsVars",
+                                    "rcsKnots",
+                                    "rcsRef",
+                                    "rcsRefValue",
+                                    "rcsXRange",
+                                    "rcsXMin",
+                                    "rcsXMax",
+                                    "rcsYLimit",
+                                    "rcsYMin",
+                                    "rcsYMax",
+                                    "rcsLogY",
+                                    "rcsShowRug",
+                                    "palBrewer",
+                                    "subjectId",
                                     "coxFirth"))))}))$new(options=options))
             self$add(R6::R6Class(
                 inherit = jmvcore::Group,
@@ -834,8 +1103,11 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "compEvent",
                                 "compCensor",
                                 "showCompRisks",
+                                "adjCompRisks",
                                 "group",
                                 "covariates",
+                                "rcsVars",
+                                "rcsKnots",
                                 "subjectId",
                                 "adjExposure",
                                 "kmMaxTime"),
@@ -856,11 +1128,12 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                     `name`="cif", 
                                     `title`="Adjusted CIF (\u03C4)", 
                                     `type`="number", 
-                                    `visible`=FALSE),
+                                    `visible`="(showCompRisks || adjCompRisks)"),
                                 list(
                                     `name`="median", 
                                     `title`="Adjusted Median Survival", 
-                                    `type`="number"),
+                                    `type`="number", 
+                                    `visible`="(showCompRisks == FALSE && adjCompRisks == FALSE)"),
                                 list(
                                     `name`="rmst", 
                                     `title`="Adjusted RMST", 
@@ -878,8 +1151,11 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "compEvent",
                                 "compCensor",
                                 "showCompRisks",
+                                "adjCompRisks",
                                 "group",
                                 "covariates",
+                                "rcsVars",
+                                "rcsKnots",
                                 "subjectId",
                                 "adjExposure",
                                 "adjTable",
@@ -905,7 +1181,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                     `name`="nCompEvent", 
                                     `title`="Competing Events", 
                                     `type`="integer", 
-                                    `visible`=FALSE))))
+                                    `visible`="(showCompRisks || adjCompRisks)"))))
                         self$add(jmvcore::Image$new(
                             options=options,
                             name="adjPlot",
@@ -922,8 +1198,11 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "compEvent",
                                 "compCensor",
                                 "showCompRisks",
+                                "adjCompRisks",
                                 "group",
                                 "covariates",
+                                "rcsVars",
+                                "rcsKnots",
                                 "subjectId",
                                 "adjExposure",
                                 "adjCI",
@@ -935,7 +1214,9 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     cifPlot = function() private$.items[["cifPlot"]],
                     grayTestTable = function() private$.items[["grayTestTable"]],
                     fineGrayTable = function() private$.items[["fineGrayTable"]],
-                    fgRiskTable = function() private$.items[["fgRiskTable"]]),
+                    fgRiskTable = function() private$.items[["fgRiskTable"]],
+                    fgRcsTable = function() private$.items[["fgRcsTable"]],
+                    fgRcsPlots = function() private$.items[["fgRcsPlots"]]),
                 private = list(),
                 public=list(
                     initialize=function(options) {
@@ -1053,7 +1334,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                             options=options,
                             name="fineGrayTable",
                             title="Fine-Gray Subdistribution Hazard Regression",
-                            visible="(showCompRisks && showFineGray && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))",
+                            visible="(showCompRisks && showFineGray && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))",
                             refs=list(
                                 "survival",
                                 "finegray1999"),
@@ -1066,6 +1347,8 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "compCensor",
                                 "group",
                                 "covariates",
+                                "rcsVars",
+                                "rcsKnots",
                                 "subjectId"),
                             columns=list(
                                 list(
@@ -1105,7 +1388,7 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                             options=options,
                             name="fgRiskTable",
                             title="Fine-Gray Risk Table (Observed)",
-                            visible="(showCompRisks && showFineGray && showFgRiskTable && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(group))))",
+                            visible="(showCompRisks && showFineGray && showFgRiskTable && ((!is.null(covariates) && length(covariates) > 0) || (!is.null(rcsVars) && length(rcsVars) > 0) || (!is.null(group))))",
                             clearWith=list(
                                 "elapsed",
                                 "tstart",
@@ -1115,6 +1398,8 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 "compCensor",
                                 "group",
                                 "covariates",
+                                "rcsVars",
+                                "rcsKnots",
                                 "subjectId",
                                 "kmMaxTime",
                                 "showFgRiskTable"),
@@ -1138,7 +1423,131 @@ mSRVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                 list(
                                     `name`="nCompEvent", 
                                     `title`="Competing Events", 
-                                    `type`="integer"))))}))$new(options=options))
+                                    `type`="integer"))))
+                        self$add(jmvcore::Table$new(
+                            options=options,
+                            name="fgRcsTable",
+                            title="Restricted Cubic Splines \u2013 Non-linearity Test (Fine-Gray)",
+                            visible="(showCompRisks && showFineGray && !is.null(rcsVars) && length(rcsVars) > 0)",
+                            refs=list(
+                                "survival",
+                                "finegray1999",
+                                "harrell2015"),
+                            clearWith=list(
+                                "elapsed",
+                                "tstart",
+                                "status",
+                                "statusEvent",
+                                "compEvent",
+                                "compCensor",
+                                "group",
+                                "covariates",
+                                "rcsVars",
+                                "rcsKnots",
+                                "rcsRef",
+                                "rcsRefValue",
+                                "subjectId"),
+                            columns=list(
+                                list(
+                                    `name`="var", 
+                                    `title`="Predictor", 
+                                    `type`="text"),
+                                list(
+                                    `name`="knots", 
+                                    `title`="Knots (k)", 
+                                    `type`="integer"),
+                                list(
+                                    `name`="knotPos", 
+                                    `title`="Knot Positions", 
+                                    `type`="text"),
+                                list(
+                                    `name`="refVal", 
+                                    `title`="Reference", 
+                                    `type`="number"),
+                                list(
+                                    `name`="overallChi2", 
+                                    `title`="Overall \u03C7\u00B2", 
+                                    `type`="number"),
+                                list(
+                                    `name`="overallDf", 
+                                    `title`="Overall df", 
+                                    `type`="integer"),
+                                list(
+                                    `name`="overallP", 
+                                    `title`="Overall p", 
+                                    `type`="number", 
+                                    `format`="zto,pvalue"),
+                                list(
+                                    `name`="nlChi2", 
+                                    `title`="Non-linear \u03C7\u00B2", 
+                                    `type`="number"),
+                                list(
+                                    `name`="nlDf", 
+                                    `title`="Non-linear df", 
+                                    `type`="integer"),
+                                list(
+                                    `name`="nlP", 
+                                    `title`="Non-linearity p", 
+                                    `type`="number", 
+                                    `format`="zto,pvalue"))))
+                        self$add(jmvcore::Array$new(
+                            options=options,
+                            name="fgRcsPlots",
+                            title="Dose-Response Curves \u2013 Subdistribution Hazard Ratio",
+                            visible="(showCompRisks && showFineGray && showRcsPlot && !is.null(rcsVars) && length(rcsVars) > 0)",
+                            clearWith=list(
+                                "elapsed",
+                                "tstart",
+                                "status",
+                                "statusEvent",
+                                "compEvent",
+                                "compCensor",
+                                "group",
+                                "covariates",
+                                "rcsVars",
+                                "rcsKnots",
+                                "rcsRef",
+                                "rcsRefValue",
+                                "showRcsPlot",
+                                "rcsXRange",
+                                "rcsXMin",
+                                "rcsXMax",
+                                "rcsYLimit",
+                                "rcsYMin",
+                                "rcsYMax",
+                                "rcsLogY",
+                                "rcsShowRug",
+                                "palBrewer",
+                                "subjectId"),
+                            template=jmvcore::Image$new(
+                                options=options,
+                                title="$key",
+                                width=600,
+                                height=450,
+                                renderFun=".fgRcsPlot",
+                                clearWith=list(
+                                    "elapsed",
+                                    "tstart",
+                                    "status",
+                                    "statusEvent",
+                                    "compEvent",
+                                    "compCensor",
+                                    "group",
+                                    "covariates",
+                                    "rcsVars",
+                                    "rcsKnots",
+                                    "rcsRef",
+                                    "rcsRefValue",
+                                    "rcsXRange",
+                                    "rcsXMin",
+                                    "rcsXMax",
+                                    "rcsYLimit",
+                                    "rcsYMin",
+                                    "rcsYMax",
+                                    "rcsLogY",
+                                    "rcsShowRug",
+                                    "palBrewer",
+                                    "subjectId"))))}))$new(options=options))
             self$add(R6::R6Class(
                 inherit = jmvcore::Group,
                 active = list(
@@ -1255,6 +1664,7 @@ mSRVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param subjectId .
 #' @param group .
 #' @param covariates .
+#' @param rcsVars .
 #' @param timeDepVars .
 #' @param showKm .
 #' @param kmPlot .
@@ -1270,6 +1680,7 @@ mSRVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param showSchoenfeldPlot .
 #' @param showAdjCurves .
 #' @param adjExposure .
+#' @param adjCompRisks .
 #' @param adjCI .
 #' @param adjTable .
 #' @param showTimeDepEffects .
@@ -1290,6 +1701,18 @@ mSRVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param rocWidth .
 #' @param rocPlot .
 #' @param palBrewer .
+#' @param rcsKnots .
+#' @param rcsRef .
+#' @param rcsRefValue .
+#' @param showRcsPlot .
+#' @param rcsXRange .
+#' @param rcsXMin .
+#' @param rcsXMax .
+#' @param rcsYLimit .
+#' @param rcsYMin .
+#' @param rcsYMax .
+#' @param rcsLogY .
+#' @param rcsShowRug .
 #' @return A results object containing:
 #' \tabular{llllll}{
 #'   \code{results$kmSection$kmSummaryTable} \tab \tab \tab \tab \tab a table \cr
@@ -1302,6 +1725,8 @@ mSRVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #'   \code{results$coxSection$coxForestPlot} \tab \tab \tab \tab \tab an image \cr
 #'   \code{results$coxSection$coxAssumpTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$coxSection$schoenfeldPlots} \tab \tab \tab \tab \tab an array \cr
+#'   \code{results$coxSection$coxRcsTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$coxSection$coxRcsPlots} \tab \tab \tab \tab \tab an array \cr
 #'   \code{results$adjSection$adjSummaryTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$adjSection$adjRiskTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$adjSection$adjPlot} \tab \tab \tab \tab \tab an image \cr
@@ -1310,6 +1735,8 @@ mSRVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #'   \code{results$compRisksSection$grayTestTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$compRisksSection$fineGrayTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$compRisksSection$fgRiskTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$compRisksSection$fgRcsTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$compRisksSection$fgRcsPlots} \tab \tab \tab \tab \tab an array \cr
 #'   \code{results$rocSection$rocTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$rocSection$rocPlot} \tab \tab \tab \tab \tab an image \cr
 #' }
@@ -1330,6 +1757,7 @@ mSRV <- function(
     subjectId,
     group,
     covariates,
+    rcsVars = NULL,
     timeDepVars,
     showKm = TRUE,
     kmPlot = TRUE,
@@ -1345,6 +1773,7 @@ mSRV <- function(
     showSchoenfeldPlot = FALSE,
     showAdjCurves = FALSE,
     adjExposure,
+    adjCompRisks = FALSE,
     adjCI = FALSE,
     adjTable = TRUE,
     showTimeDepEffects = FALSE,
@@ -1364,7 +1793,19 @@ mSRV <- function(
     rocCI = TRUE,
     rocWidth = 95,
     rocPlot = FALSE,
-    palBrewer = "none") {
+    palBrewer = "none",
+    rcsKnots = "k4",
+    rcsRef = "median",
+    rcsRefValue = "",
+    showRcsPlot = TRUE,
+    rcsXRange = "p25_975",
+    rcsXMin = "",
+    rcsXMax = "",
+    rcsYLimit = FALSE,
+    rcsYMin = 0.2,
+    rcsYMax = 5,
+    rcsLogY = FALSE,
+    rcsShowRug = TRUE) {
 
     if ( ! requireNamespace("jmvcore", quietly=TRUE))
         stop("mSRV requires jmvcore to be installed (restart may be required)")
@@ -1375,6 +1816,7 @@ mSRV <- function(
     if ( ! missing(subjectId)) subjectId <- jmvcore::resolveQuo(jmvcore::enquo(subjectId))
     if ( ! missing(group)) group <- jmvcore::resolveQuo(jmvcore::enquo(group))
     if ( ! missing(covariates)) covariates <- jmvcore::resolveQuo(jmvcore::enquo(covariates))
+    if ( ! missing(rcsVars)) rcsVars <- jmvcore::resolveQuo(jmvcore::enquo(rcsVars))
     if ( ! missing(timeDepVars)) timeDepVars <- jmvcore::resolveQuo(jmvcore::enquo(timeDepVars))
     if ( ! missing(adjExposure)) adjExposure <- jmvcore::resolveQuo(jmvcore::enquo(adjExposure))
     if ( ! missing(rocPredictors)) rocPredictors <- jmvcore::resolveQuo(jmvcore::enquo(rocPredictors))
@@ -1387,6 +1829,7 @@ mSRV <- function(
             `if`( ! missing(subjectId), subjectId, NULL),
             `if`( ! missing(group), group, NULL),
             `if`( ! missing(covariates), covariates, NULL),
+            `if`( ! missing(rcsVars), rcsVars, NULL),
             `if`( ! missing(timeDepVars), timeDepVars, NULL),
             `if`( ! missing(adjExposure), adjExposure, NULL),
             `if`( ! missing(rocPredictors), rocPredictors, NULL))
@@ -1402,6 +1845,7 @@ mSRV <- function(
         subjectId = subjectId,
         group = group,
         covariates = covariates,
+        rcsVars = rcsVars,
         timeDepVars = timeDepVars,
         showKm = showKm,
         kmPlot = kmPlot,
@@ -1417,6 +1861,7 @@ mSRV <- function(
         showSchoenfeldPlot = showSchoenfeldPlot,
         showAdjCurves = showAdjCurves,
         adjExposure = adjExposure,
+        adjCompRisks = adjCompRisks,
         adjCI = adjCI,
         adjTable = adjTable,
         showTimeDepEffects = showTimeDepEffects,
@@ -1436,7 +1881,19 @@ mSRV <- function(
         rocCI = rocCI,
         rocWidth = rocWidth,
         rocPlot = rocPlot,
-        palBrewer = palBrewer)
+        palBrewer = palBrewer,
+        rcsKnots = rcsKnots,
+        rcsRef = rcsRef,
+        rcsRefValue = rcsRefValue,
+        showRcsPlot = showRcsPlot,
+        rcsXRange = rcsXRange,
+        rcsXMin = rcsXMin,
+        rcsXMax = rcsXMax,
+        rcsYLimit = rcsYLimit,
+        rcsYMin = rcsYMin,
+        rcsYMax = rcsYMax,
+        rcsLogY = rcsLogY,
+        rcsShowRug = rcsShowRug)
 
     analysis <- mSRVClass$new(
         options = options,

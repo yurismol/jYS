@@ -6,6 +6,85 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
     private = list(
         
         .step_fallback = FALSE,
+        .last_rcs_summaries = list(),
+
+        .getLmrOpt = function(name, default = NULL) {
+            if (!is.null(self$options) && name %in% names(self$options)) {
+                val <- self$options[[name]]
+                if (!is.null(val)) return(val)
+            }
+            default
+        },
+
+        .getOptionalResult = function(name) {
+            if (!is.null(self$results) && name %in% names(self$results)) {
+                return(self$results[[name]])
+            }
+            NULL
+        },
+
+        .cleanLmrTermName = function(col_name, rcs_spec = NULL) {
+            clean_col <- gsub("^`|`$", "", col_name)
+            if (!is.null(rcs_spec) && !is.null(rcs_spec$col_to_label) && clean_col %in% names(rcs_spec$col_to_label)) {
+                return(unname(rcs_spec$col_to_label[[clean_col]]))
+            }
+            clean_col
+        },
+
+        .buildLmrDesignData = function(df_sub, covs, rcs_vars, factors, rcs_k = 4L, existing_knots_map = NULL) {
+            rcs_spec <- .rcsBuildSpec(
+                dat = df_sub,
+                rcs_vars = rcs_vars,
+                n_knots = rcs_k,
+                existing_knots_map = existing_knots_map,
+                translate_fn = function(txt) .(txt)
+            )
+            active_rcs_vars <- names(rcs_spec$items)
+            lin_covs <- setdiff(covs, active_rcs_vars)
+            eff_lin_covs <- unique(c(lin_covs, rcs_spec$fallback_linear))
+            scalar_terms <- c(eff_lin_covs, factors)
+
+            X_lin <- NULL
+            assign_lin <- integer(0)
+            lin_term_labels <- character(0)
+            if (length(scalar_terms) > 0L) {
+                formula_str <- jmvcore::composeFormula(NULL, scalar_terms)
+                mm_lin <- stats::model.matrix(stats::as.formula(formula_str), data = df_sub)
+                assign_lin <- attr(mm_lin, "assign")[-1L]
+                X_lin <- mm_lin[, -1L, drop = FALSE]
+                colnames(X_lin) <- gsub("^`|`$", "", colnames(X_lin))
+                lin_term_labels <- attr(stats::terms(stats::as.formula(formula_str), data = df_sub), "term.labels")
+            }
+
+            X_parts <- if (!is.null(X_lin) && ncol(X_lin) > 0L) list(X_lin) else list()
+            assign_all <- assign_lin
+            max_assign <- if (length(assign_lin) > 0L) max(assign_lin) else 0L
+            block_to_cols <- list()
+
+            for (v in active_rcs_vars) {
+                it <- rcs_spec$items[[v]]
+                X_parts[[length(X_parts) + 1L]] <- it$basis
+                max_assign <- max_assign + 1L
+                assign_all <- c(assign_all, rep(max_assign, ncol(it$basis)))
+                block_to_cols[[it$block_name]] <- it$col_names
+            }
+
+            if (length(X_parts) > 0L) {
+                X_mat <- do.call(cbind, X_parts)
+                attr(X_mat, "assign") <- assign_all
+            } else {
+                X_mat <- matrix(numeric(0), nrow = nrow(df_sub), ncol = 0L)
+                attr(X_mat, "assign") <- integer(0)
+            }
+
+            list(
+                X = X_mat,
+                rcs_spec = rcs_spec,
+                eff_lin_covs = eff_lin_covs,
+                lin_term_labels = lin_term_labels,
+                block_to_cols = block_to_cols
+            )
+        },
 
         .init = function() {
             private$.initOutputs()
@@ -13,6 +92,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         
         .run = function() {
             private$.step_fallback <- FALSE
+            private$.last_rcs_summaries <- list()
             old_seed <- if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) get(".Random.seed", envir = .GlobalEnv, inherits = FALSE) else NULL
             has_old_seed <- !is.null(old_seed)
             on.exit({
@@ -27,6 +107,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (is.null(ctx)) return()
 
             full_res <- private$.fitFullLmrModel(ctx)
+            private$.populateLmrRcsResults(ctx, full_res)
             val_res <- private$.runLmrValidation(ctx)
 
             private$.populate_info_table(
@@ -44,10 +125,11 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 cv_acc = val_res$cv_acc,
                 cv_auc = val_res$cv_auc,
                 X_selected = full_res$X_selected,
-                covs = ctx$covs,
+                covs = ctx$all_covs,
                 factors = ctx$factors,
                 ref_level = ctx$y_levels[1],
-                is_multinomial = ctx$is_multinomial
+                is_multinomial = ctx$is_multinomial,
+                rcs_spec = ctx$rcs_spec
             )
 
             private$.saveLmrPredictions(ctx, full_res)
@@ -69,12 +151,17 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             dep <- self$options$dep
             covs <- self$options$covs
             factors <- self$options$factors
+            rcs_vars <- private$.getLmrOpt("rcsVars", character(0))
+            if (is.null(rcs_vars)) rcs_vars <- character(0)
+            rcs_vars <- unique(as.character(rcs_vars))
+            rcs_k <- .rcsParseKnotCount(private$.getLmrOpt("rcsKnots", "k4"), default = 4L)
+            all_covs <- unique(c(as.character(covs), rcs_vars))
 
-            if (is.null(dep) || (length(covs) == 0 && length(factors) == 0)) {
+            if (is.null(dep) || (length(all_covs) == 0 && length(factors) == 0)) {
                 return(NULL)
             }
 
-            data_vars <- c(dep, covs, factors)
+            data_vars <- unique(c(dep, all_covs, factors))
             dat <- self$data
             if (!is.null(self$options$group) && !is.null(self$options$selgroup) && self$options$selgroup != "") {
                 subs <- paste(self$options$group, " == \"", self$options$selgroup, "\"", sep="")
@@ -116,17 +203,34 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 y_target <- y
             }
 
-            formula_str <- jmvcore::composeFormula(NULL, c(covs, factors))
-            X_all <- model.matrix(as.formula(formula_str), data = clean_data)
-            assign_attr <- attr(X_all, 'assign')[-1]
-            X_all <- X_all[, -1, drop = FALSE]
-            attr(X_all, 'assign') <- assign_attr
-            colnames(X_all) <- gsub("^`|`$", "", colnames(X_all))
+            design_full <- private$.buildLmrDesignData(
+                df_sub = clean_data,
+                covs = all_covs,
+                rcs_vars = rcs_vars,
+                factors = factors,
+                rcs_k = rcs_k
+            )
+            X_all <- design_full$X
+            if (length(design_full$rcs_spec$warnings) > 0L) {
+                for (w_i in seq_along(design_full$rcs_spec$warnings)) {
+                    self$results$insert(1, jmvcore::Notice$new(
+                        self$options,
+                        name = paste0("rcsWarn_", w_i),
+                        type = jmvcore::NoticeType$WARNING,
+                        content = design_full$rcs_spec$warnings[w_i]
+                    ))
+                }
+            }
 
             method <- self$options$method
             list(
                 dep = dep,
                 covs = covs,
+                all_covs = all_covs,
+                rcs_vars = rcs_vars,
+                rcs_k = rcs_k,
+                rcs_spec = design_full$rcs_spec,
+                design_full = design_full,
                 factors = factors,
                 clean_data = clean_data,
                 y = y,
@@ -155,11 +259,12 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 y = ctx$y_target,
                 clean_data = ctx$clean_data,
                 dep = ctx$dep,
-                covs = ctx$covs,
+                covs = ctx$all_covs,
                 factors = ctx$factors,
                 method = ctx$method,
                 alpha = ctx$alpha,
-                lasso_choice = ctx$lasso_choice
+                lasso_choice = ctx$lasso_choice,
+                design_info = ctx$design_full
             )
 
             X_selected <- ctx$X_all[, selected_features, drop = FALSE]
@@ -174,15 +279,22 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 fit_full <- private$.fit_standard_glm(X_selected, ctx$y_num, pl = TRUE)
             }
 
-            private$.populate_coefficients_table(fit_full, X_selected, ctx$is_multinomial, ctx$y_levels)
+            private$.populate_coefficients_table(fit_full, X_selected, ctx$is_multinomial, ctx$y_levels, rcs_spec = ctx$rcs_spec)
 
             if (self$options$showForest) {
-                forest_data <- private$.prepare_forest_data(fit_full, X_selected, ctx$is_multinomial, ctx$y_levels)
+                rcs_cols_sel <- intersect(if (!is.null(ctx$rcs_spec)) ctx$rcs_spec$all_cols else character(0), colnames(X_selected))
+                forest_data <- private$.prepare_forest_data(
+                    fit_full, X_selected, ctx$is_multinomial, ctx$y_levels,
+                    rcs_cols = rcs_cols_sel
+                )
                 self$results$forestPlot$setState(forest_data)
+                if (length(rcs_cols_sel) > 0L) {
+                    self$results$coeffTable$setNote("rcs_forest_note", .("Restricted cubic spline basis terms are excluded from the Forest Plot; refer to the Dose-Response Curve(s) for spline odds ratios."))
+                }
             }
 
             if (self$options$show_formula) {
-                formula_html <- private$.generate_formula_html(fit_full, ctx$is_multinomial, ctx$y_levels)
+                formula_html <- private$.generate_formula_html(fit_full, ctx$is_multinomial, ctx$y_levels, rcs_spec = ctx$rcs_spec)
                 self$results$formulaHtml$setContent(formula_html)
                 self$results$formulaHtml$setVisible(TRUE)
             } else {
@@ -212,6 +324,30 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             )
         },
 
+        .getFoldDesignPair = function(ctx, tr_idx, t_idx) {
+            active_rcs <- names(ctx$rcs_spec$items)
+            if (length(active_rcs) == 0L) {
+                X_tr <- ctx$X_all[tr_idx, , drop = FALSE]
+                attr(X_tr, "assign") <- attr(ctx$X_all, "assign")
+                return(list(
+                    X_tr = X_tr,
+                    X_te = ctx$X_all[t_idx, , drop = FALSE],
+                    tr_design = ctx$design_full
+                ))
+            }
+            df_tr <- ctx$clean_data[tr_idx, , drop = FALSE]
+            df_te <- ctx$clean_data[t_idx, , drop = FALSE]
+            # Fit knots strictly on training fold; fall back per-var to full knots only if fold has <3 unique values
+            tr_knots <- list()
+            for (v in active_rcs) {
+                k_tr <- .rcsHarrellKnots(df_tr[[v]], n_knots = ctx$rcs_k)
+                tr_knots[[v]] <- if (isTRUE(k_tr$ok)) k_tr$knots else ctx$rcs_spec$items[[v]]$knots
+            }
+            tr_design <- private$.buildLmrDesignData(df_tr, ctx$all_covs, active_rcs, ctx$factors, rcs_k = ctx$rcs_k, existing_knots_map = tr_knots)
+            te_design <- private$.buildLmrDesignData(df_te, ctx$all_covs, active_rcs, ctx$factors, rcs_k = ctx$rcs_k, existing_knots_map = tr_knots)
+            list(X_tr = tr_design$X, X_te = te_design$X, tr_design = tr_design)
+        },
+
         .runLmrHoldout = function(ctx) {
             if (ctx$is_multinomial) {
                 test_idx <- c()
@@ -233,8 +369,8 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
 
             train_idx <- setdiff(1:nrow(ctx$X_all), test_idx)
-            X_train_full <- ctx$X_all[train_idx, , drop = FALSE]
-            attr(X_train_full, 'assign') <- attr(ctx$X_all, 'assign')
+            fold_pair <- private$.getFoldDesignPair(ctx, train_idx, test_idx)
+            X_train_full <- fold_pair$X_tr
             y_train <- ctx$y_target[train_idx]
             clean_data_train <- ctx$clean_data[train_idx, , drop = FALSE]
 
@@ -243,15 +379,16 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 y = y_train,
                 clean_data = clean_data_train,
                 dep = ctx$dep,
-                covs = ctx$covs,
+                covs = ctx$all_covs,
                 factors = ctx$factors,
                 method = ctx$method,
                 alpha = ctx$alpha,
-                lasso_choice = ctx$lasso_choice
+                lasso_choice = ctx$lasso_choice,
+                design_info = fold_pair$tr_design
             )
 
             X_train_selected <- X_train_full[, train_selected, drop = FALSE]
-            X_test_selected <- ctx$X_all[test_idx, train_selected, drop = FALSE]
+            X_test_selected <- fold_pair$X_te[, train_selected, drop = FALSE]
 
             if (ctx$is_multinomial) {
                 fit_train <- private$.fit_multinom(X_train_selected, y_train)
@@ -279,8 +416,8 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
         .runSingleLmrCvFold = function(ctx, tr_idx, t_idx, y_source) {
             private$.checkpoint()
-            X_tr_full <- ctx$X_all[tr_idx, , drop = FALSE]
-            attr(X_tr_full, 'assign') <- attr(ctx$X_all, 'assign')
+            fold_pair <- private$.getFoldDesignPair(ctx, tr_idx, t_idx)
+            X_tr_full <- fold_pair$X_tr
             y_tr <- y_source[tr_idx]
             clean_data_tr <- ctx$clean_data[tr_idx, , drop = FALSE]
 
@@ -289,15 +426,16 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 y = y_tr,
                 clean_data = clean_data_tr,
                 dep = ctx$dep,
-                covs = ctx$covs,
+                covs = ctx$all_covs,
                 factors = ctx$factors,
                 method = ctx$method,
                 alpha = ctx$alpha,
-                lasso_choice = ctx$lasso_choice
+                lasso_choice = ctx$lasso_choice,
+                design_info = fold_pair$tr_design
             )
 
             X_tr_selected <- X_tr_full[, tr_selected, drop = FALSE]
-            X_te_selected <- ctx$X_all[t_idx, tr_selected, drop = FALSE]
+            X_te_selected <- fold_pair$X_te[, tr_selected, drop = FALSE]
 
             if (ctx$is_multinomial) {
                 fit_cv_fold <- try(private$.fit_multinom(X_tr_selected, y_tr), silent = TRUE)
@@ -921,7 +1059,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         # ----------------------------------------------------
         # Helper: Feature Selection Algorithms
         # ----------------------------------------------------
-        .select_active_features = function(X, y, clean_data, dep, covs, factors, method, alpha = 1.0, lasso_choice = "min") {
+        .select_active_features = function(X, y, clean_data, dep, covs, factors, method, alpha = 1.0, lasso_choice = "min", design_info = NULL) {
             all_features <- colnames(X)
             
             if (length(all_features) == 0) return(character(0))
@@ -931,27 +1069,39 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
             
             is_multi <- is.factor(y) && length(levels(y)) > 2
+            rcs_spec <- if (!is.null(design_info)) design_info$rcs_spec else NULL
+            has_rcs <- !is.null(rcs_spec) && length(rcs_spec$items) > 0L
             
             if (method %in% c("forward", "backward")) {
-                # Formula-based Stepwise Selection
-                pred_terms <- c(covs, factors)
+                # Formula-based Stepwise Selection (RCS basis blocks kept grouped via matrix columns)
+                if (has_rcs) {
+                    df_step <- clean_data
+                    blk_names <- character(0)
+                    for (v in names(rcs_spec$items)) {
+                        it <- rcs_spec$items[[v]]
+                        df_step[[it$block_name]] <- it$basis
+                        blk_names <- c(blk_names, it$block_name)
+                    }
+                    pred_terms <- c(design_info$eff_lin_covs, factors, blk_names)
+                } else {
+                    df_step <- clean_data
+                    pred_terms <- c(covs, factors)
+                }
                 null_formula <- as.formula(paste(jmvcore::composeFormula(dep, character(0)), "1"))
                 full_formula <- as.formula(jmvcore::composeFormula(dep, pred_terms))
                 
-                # Fit temporary models
                 if (is_multi) {
-                    null_model <- try(nnet::multinom(null_formula, data = clean_data, trace = FALSE), silent = TRUE)
-                    full_model <- try(nnet::multinom(full_formula, data = clean_data, trace = FALSE), silent = TRUE)
+                    null_model <- try(nnet::multinom(null_formula, data = df_step, trace = FALSE), silent = TRUE)
+                    full_model <- try(nnet::multinom(full_formula, data = df_step, trace = FALSE), silent = TRUE)
                 } else {
-                    null_model <- try(glm(null_formula, data = clean_data, family = binomial), silent = TRUE)
-                    full_model <- try(glm(full_formula, data = clean_data, family = binomial), silent = TRUE)
+                    null_model <- try(glm(null_formula, data = df_step, family = binomial), silent = TRUE)
+                    full_model <- try(glm(full_formula, data = df_step, family = binomial), silent = TRUE)
                 }
                 
                 if (inherits(null_model, "try-error") || inherits(full_model, "try-error")) {
                     return(all_features) # Fallback to all
                 }
                 
-                # Perform stepwise selection
                 step_direction <- if (method == "forward") "forward" else "backward"
                 fit_step <- try(stats::step(
                     object = if (method == 'forward') null_model else full_model,
@@ -965,23 +1115,38 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     return(all_features) # Fallback to all
                 }
 
-                # Extract selected terms and reconstruct active columns in model matrix
                 selected_terms <- attr(terms(fit_step), 'term.labels')
                 full_term_labels <- attr(terms(full_model), 'term.labels')
 
-                # Structural matching using model-matrix 'assign' attribute
-                assign_vec <- attr(X, 'assign')
-                if (is.null(assign_vec)) {
-                    assign_vec <- attr(model.matrix(full_model), 'assign')[-1]
-                }
-
-                selected_term_indices <- match(selected_terms, full_term_labels)
-                selected_term_indices <- selected_term_indices[!is.na(selected_term_indices)]
-
-                if (length(selected_term_indices) > 0 && !is.null(assign_vec)) {
-                    active_cols <- colnames(X)[assign_vec %in% selected_term_indices]
-                } else {
+                if (has_rcs) {
                     active_cols <- character(0)
+                    assign_vec <- attr(X, 'assign')
+                    lin_labels <- design_info$lin_term_labels
+                    blk_map <- design_info$block_to_cols
+                    for (st in selected_terms) {
+                        st_clean <- gsub("^`|`$", "", st)
+                        if (st_clean %in% names(blk_map)) {
+                            active_cols <- union(active_cols, blk_map[[st_clean]])
+                        } else if (!is.null(assign_vec) && length(lin_labels) > 0L) {
+                            idx_lin <- match(st_clean, lin_labels)
+                            if (!is.na(idx_lin)) {
+                                active_cols <- union(active_cols, colnames(X)[assign_vec == idx_lin])
+                            }
+                        }
+                    }
+                    active_cols <- colnames(X)[colnames(X) %in% active_cols]
+                } else {
+                    assign_vec <- attr(X, 'assign')
+                    if (is.null(assign_vec)) {
+                        assign_vec <- attr(model.matrix(full_model), 'assign')[-1]
+                    }
+                    selected_term_indices <- match(selected_terms, full_term_labels)
+                    selected_term_indices <- selected_term_indices[!is.na(selected_term_indices)]
+                    if (length(selected_term_indices) > 0 && !is.null(assign_vec)) {
+                        active_cols <- colnames(X)[assign_vec %in% selected_term_indices]
+                    } else {
+                        active_cols <- character(0)
+                    }
                 }
 
                 if (length(active_cols) == 0) {
@@ -992,9 +1157,6 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
 
             if (method %in% c("lasso", "elastic")) {
-                # Regularized Selection using glmnet
-                # Alpha = 1 is Lasso, Alpha = [0, 1] is ElasticNet
-                # Minimum 3 folds for cross-validation
                 n_folds <- max(3, min(10, floor(length(y) / 5)))
                 
                 fit_cv <- try(glmnet::cv.glmnet(
@@ -1009,10 +1171,8 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     return(all_features) # Fallback to all
                 }
                 
-                # Choose optimal lambda
                 lambda_opt <- if (lasso_choice == "min") fit_cv$lambda.min else fit_cv$lambda.1se
                 
-                # Extract active coefficients
                 if (is_multi) {
                     coef_list <- coef(fit_cv, s = lambda_opt)
                     active_coef_names <- c()
@@ -1046,6 +1206,17 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                         if (length(largest_var) > 0) active_coef_names <- largest_var
                         else return(all_features)
                     }
+                }
+
+                # Preserve spline hierarchy: if any basis column of an RCS variable is selected, retain its full spline block
+                if (has_rcs) {
+                    for (v in names(rcs_spec$items)) {
+                        it <- rcs_spec$items[[v]]
+                        if (any(it$col_names %in% active_coef_names)) {
+                            active_coef_names <- union(active_coef_names, it$col_names)
+                        }
+                    }
+                    active_coef_names <- colnames(X)[colnames(X) %in% active_coef_names]
                 }
                 
                 return(active_coef_names)
@@ -1158,10 +1329,12 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         # ----------------------------------------------------
         # Helper: Populate Coefficient Table (multiclass)
         # ----------------------------------------------------
-        .populate_coefficients_table = function(fit, X_selected, is_multinomial, y_levels) {
+        .populate_coefficients_table = function(fit, X_selected, is_multinomial, y_levels, rcs_spec = NULL) {
             coeff_table <- self$results$coeffTable
+            coeff_table$setNote('rcs_forest_note', NULL)
             ref_level <- y_levels[1]
             ref_msg <- jmvcore::format(.("Reference level: {ref}"), ref = ref_level)
+            rcs_all_cols <- if (!is.null(rcs_spec)) rcs_spec$all_cols else character(0)
             
             if (is_multinomial) {
                 sum_fit <- summary(fit)
@@ -1187,7 +1360,10 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                             disp_name <- .("(Intercept)")
                         } else {
                             clean_col_name <- gsub("^`|`$", "", term)
-                            if (clean_col_name %in% colnames(X_selected)) {
+                            if (clean_col_name %in% rcs_all_cols) {
+                                disp_name <- private$.cleanLmrTermName(clean_col_name, rcs_spec)
+                                std_beta <- NA_real_
+                            } else if (clean_col_name %in% colnames(X_selected)) {
                                 std_beta <- est * sd(X_selected[, clean_col_name], na.rm = TRUE)
                                 disp_name <- clean_col_name
                             } else {
@@ -1244,7 +1420,10 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                         disp_name <- .("(Intercept)")
                     } else {
                         clean_col_name <- gsub("^`|`$", "", term_name)
-                        if (clean_col_name %in% colnames(X_selected)) {
+                        if (clean_col_name %in% rcs_all_cols) {
+                            disp_name <- private$.cleanLmrTermName(clean_col_name, rcs_spec)
+                            std_beta <- NA_real_
+                        } else if (clean_col_name %in% colnames(X_selected)) {
                             std_beta <- est * sd(X_selected[, clean_col_name], na.rm = TRUE)
                             disp_name <- clean_col_name
                         } else {
@@ -1293,7 +1472,10 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                         disp_name <- .("(Intercept)")
                     } else {
                         clean_col_name <- gsub("^`|`$", "", term_name)
-                        if (clean_col_name %in% colnames(X_selected)) {
+                        if (clean_col_name %in% rcs_all_cols) {
+                            disp_name <- private$.cleanLmrTermName(clean_col_name, rcs_spec)
+                            std_beta <- NA_real_
+                        } else if (clean_col_name %in% colnames(X_selected)) {
                             std_beta <- est * sd(X_selected[, clean_col_name], na.rm = TRUE)
                             disp_name <- clean_col_name
                         } else {
@@ -1324,9 +1506,10 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             }
             
             try(coeff_table$addFootnote(col = "level", note = ref_msg, rowNo = 1), silent = TRUE)
+            refs_coef <- character(0)
             if (isTRUE(self$options$firth) && !is_multinomial) {
                 firth_note <- .("<b>Firth's penalized likelihood</b> (Firth, 1993) reduces small-sample bias and addresses separation. Parameters are estimated by penalized maximum likelihood; confidence intervals, p-values, and signed z-statistics (sign(coef) * sqrt(chisq)) are based on profile penalized likelihood ratio tests.")
-                try(coeff_table$setRefs(c("firth1993", "logistf")), silent = TRUE)
+                refs_coef <- c(refs_coef, "firth1993", "logistf")
                 try(coeff_table$setNote('firth_note', firth_note), silent = TRUE)
                 if (self$options$method %in% c("forward", "backward")) {
                     firth_step_note <- .("Stepwise feature selection is performed using standard maximum likelihood (AIC) before refitting the final model with Firth's penalized likelihood.")
@@ -1335,10 +1518,16 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     try(coeff_table$setNote('firth_step_note', NULL), silent = TRUE)
                 }
             } else {
-                try(coeff_table$setRefs(character(0)), silent = TRUE)
                 try(coeff_table$setNote('firth_note', NULL), silent = TRUE)
                 try(coeff_table$setNote('firth_step_note', NULL), silent = TRUE)
             }
+            if (!is.null(rcs_spec) && length(rcs_spec$items) > 0L) {
+                refs_coef <- c(refs_coef, "harrell2015")
+                try(coeff_table$setNote('rcs_coef_note', .("Restricted cubic spline basis coefficients represent truncated cubic power transformations (Harrell, 2015). Evaluate overall significance, non-linearity, and clinical odds ratios using the Restricted Cubic Splines table and Dose-Response Curve(s).")), silent = TRUE)
+            } else {
+                try(coeff_table$setNote('rcs_coef_note', NULL), silent = TRUE)
+            }
+            try(coeff_table$setRefs(unique(refs_coef)), silent = TRUE)
             if (isTRUE(private$.step_fallback)) {
                 fallback_note <- .("Stepwise selection failed to retain any predictors or encountered an error; falling back to all predictors.")
                 try(coeff_table$setNote('fallback_note', fallback_note), silent = TRUE)
@@ -1358,7 +1547,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         # ----------------------------------------------------
         .populate_info_table = function(method, alpha, lasso_choice, partition, val_split, cv_folds, cv_repeats,
                                         train_acc, train_auc, val_acc, val_auc, cv_acc, cv_auc,
-                                        X_selected, covs, factors, ref_level, is_multinomial = FALSE) {
+                                        X_selected, covs, factors, ref_level, is_multinomial = FALSE, rcs_spec = NULL) {
             method_lbl <- switch(
                 method,
                 "manual" = .("Manual"),
@@ -1408,7 +1597,11 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             # Find selected factors and covariates
             selected_covs <- c()
             for (cov in covs) {
-                if (cov %in% colnames(X_selected)) {
+                if (!is.null(rcs_spec) && !is.null(rcs_spec$items[[cov]])) {
+                    if (all(rcs_spec$items[[cov]]$col_names %in% colnames(X_selected))) {
+                        selected_covs <- c(selected_covs, paste0(cov, " (RCS)"))
+                    }
+                } else if (cov %in% colnames(X_selected)) {
                     selected_covs <- c(selected_covs, cov)
                 }
             }
@@ -1442,7 +1635,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         # ----------------------------------------------------
         # Helper: Dynamic HTML Formula Construction
         # ----------------------------------------------------
-        .generate_formula_html = function(fit, is_multinomial, y_levels) {
+        .generate_formula_html = function(fit, is_multinomial, y_levels, rcs_spec = NULL) {
             if (is_multinomial) {
                 coef_matrix <- coef(fit)
                 comparison_levels <- rownames(coef_matrix)
@@ -1468,8 +1661,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                             ))
                         } else {
                             # Clean variable name (strip backticks and backslashes)
-                            clean_name <- name
-                            clean_name <- gsub("`|\\\\", "", clean_name)
+                            clean_name <- private$.cleanLmrTermName(gsub("`|\\\\", "", name), rcs_spec)
                             
                             terms <- c(terms, paste0(
                                 sign_str, 
@@ -1547,8 +1739,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                         ))
                     } else {
                         # Clean variable name (strip backticks and backslashes)
-                        clean_name <- name
-                        clean_name <- gsub("`|\\\\", "", clean_name)
+                        clean_name <- private$.cleanLmrTermName(gsub("`|\\\\", "", name), rcs_spec)
                         
                         terms <- c(terms, paste0(
                             sign_str, 
@@ -1631,6 +1822,154 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         # ----------------------------------------------------
         # Plot: ROC Curves
         # ----------------------------------------------------
+        .populateLmrRcsResults = function(ctx, full_res) {
+            rcs_table <- private$.getOptionalResult("rcsTable")
+            rcs_plots <- private$.getOptionalResult("rcsPlots")
+            if (!is.null(rcs_table)) rcs_table$deleteRows()
+            if (!is.null(rcs_plots)) rcs_plots$clear()
+
+            if (is.null(ctx$rcs_spec) || length(ctx$rcs_spec$items) == 0L) {
+                private$.last_rcs_summaries <- list()
+                return()
+            }
+
+            if (ctx$is_multinomial) {
+                if (!is.null(rcs_table)) {
+                    rcs_table$setNote("multi_note", .("RCS non-linearity tests and odds-ratio dose-response curves apply to binary logistic regression; multinomial outcomes fit spline basis terms across contrasts."))
+                    rcs_table$setRefs("harrell2015")
+                }
+                private$.last_rcs_summaries <- list()
+                return()
+            }
+
+            fit <- full_res$fit_full
+            if (inherits(fit, "logistf")) {
+                coef_vec <- fit$coefficients
+                vcov_mat <- fit$var
+                model_lbl <- .("Logistic Regression (Firth)")
+            } else {
+                coef_vec <- stats::coef(fit)
+                vcov_mat <- stats::vcov(fit)
+                model_lbl <- .("Logistic Regression")
+            }
+
+            ref_mode <- as.character(private$.getLmrOpt("rcsRef", "median"))
+            n_req <- length(ctx$rcs_vars)
+            ref_customs <- .rcsParseNumericList(private$.getLmrOpt("rcsRefValue", ""), n_req)
+            x_range_mode <- as.character(private$.getLmrOpt("rcsXRange", "p25_975"))
+            x_mins <- .rcsParseNumericList(private$.getLmrOpt("rcsXMin", ""), n_req)
+            x_maxs <- .rcsParseNumericList(private$.getLmrOpt("rcsXMax", ""), n_req)
+            y_limit <- isTRUE(private$.getLmrOpt("rcsYLimit", FALSE))
+            y_min <- as.numeric(private$.getLmrOpt("rcsYMin", 0.2))
+            y_max <- as.numeric(private$.getLmrOpt("rcsYMax", 5.0))
+            log_y <- isTRUE(private$.getLmrOpt("rcsLogY", FALSE))
+            show_rug <- isTRUE(private$.getLmrOpt("rcsShowRug", TRUE))
+            show_plot <- isTRUE(private$.getLmrOpt("showRcsPlot", TRUE))
+
+            summaries <- list()
+            any_out_of_range <- FALSE
+            any_dropped <- FALSE
+            sel_cols <- colnames(full_res$X_selected)
+            plot_state_map <- list()
+
+            for (v in names(ctx$rcs_spec$items)) {
+                it <- ctx$rcs_spec$items[[v]]
+                pos_idx <- match(v, ctx$rcs_vars)
+                ref_c <- if (!is.na(pos_idx)) ref_customs[pos_idx] else NA_real_
+                xmin_c <- if (!is.na(pos_idx)) x_mins[pos_idx] else NA_real_
+                xmax_c <- if (!is.na(pos_idx)) x_maxs[pos_idx] else NA_real_
+
+                if (!all(it$col_names %in% sel_cols)) {
+                    any_dropped <- TRUE
+                    if (!is.null(rcs_table)) {
+                        rcs_table$addRow(rowKey = v, values = list(
+                            var = paste0(v, " (", .("dropped"), ")"),
+                            knots = it$k_eff,
+                            knotPos = paste(vapply(it$knots, function(kv) sprintf("%.3g", kv), character(1)), collapse = ", "),
+                            refVal = NA_real_,
+                            overallChi2 = NA_real_,
+                            overallDf = NA_integer_,
+                            overallP = NA_real_,
+                            nlChi2 = NA_real_,
+                            nlDf = NA_integer_,
+                            nlP = NA_real_
+                        ))
+                    }
+                    next
+                }
+
+                s <- .rcsComputeVariableSummary(
+                    x_obs = it$x_obs,
+                    knots = it$knots,
+                    var_name = v,
+                    col_names = it$col_names,
+                    coef_vec = coef_vec,
+                    vcov_mat = vcov_mat,
+                    ref_mode = ref_mode,
+                    ref_custom = ref_c,
+                    x_range_mode = x_range_mode,
+                    x_min_custom = xmin_c,
+                    x_max_custom = xmax_c,
+                    ratio_label = "OR",
+                    model_label = model_lbl,
+                    y_limit = y_limit,
+                    y_min = y_min,
+                    y_max = y_max,
+                    log_y = log_y,
+                    show_rug = show_rug
+                )
+                summaries[[v]] <- s
+                if (isTRUE(s$ref_out_of_range)) any_out_of_range <- TRUE
+
+                if (!is.null(rcs_table)) {
+                    rcs_table$addRow(rowKey = v, values = list(
+                        var = v,
+                        knots = as.integer(it$k_eff),
+                        knotPos = if (isTRUE(s$ok)) s$knot_pos_str else paste(vapply(it$knots, function(kv) sprintf("%.3g", kv), character(1)), collapse = ", "),
+                        refVal = if (!is.null(s$x_ref)) as.numeric(s$x_ref) else NA_real_,
+                        overallChi2 = if (!is.null(s$overall$stat)) as.numeric(s$overall$stat) else NA_real_,
+                        overallDf = if (!is.null(s$overall$df)) as.integer(s$overall$df) else NA_integer_,
+                        overallP = if (!is.null(s$overall$p)) as.numeric(s$overall$p) else NA_real_,
+                        nlChi2 = if (!is.null(s$nonlinear$stat)) as.numeric(s$nonlinear$stat) else NA_real_,
+                        nlDf = if (!is.null(s$nonlinear$df)) as.integer(s$nonlinear$df) else NA_integer_,
+                        nlP = if (!is.null(s$nonlinear$p)) as.numeric(s$nonlinear$p) else NA_real_
+                    ))
+                }
+
+                if (show_plot && isTRUE(s$ok) && !is.null(rcs_plots)) {
+                    rcs_plots$addItem(key = v)
+                    p_item <- rcs_plots$get(key = v)
+                    p_item$setTitle(jmvcore::format(.("Dose-Response Curve \u2013 {var}"), var = v))
+                    p_item$setState(s)
+                    plot_state_map[[v]] <- s
+                }
+            }
+
+            if (show_plot && !is.null(rcs_plots) && length(plot_state_map) > 0L) {
+                rcs_plots$setState(plot_state_map)
+            }
+
+            if (!is.null(rcs_table)) {
+                rcs_table$setRefs("harrell2015")
+                rcs_table$setNote("multi_note", NULL)
+                rcs_table$setNote("wald_note", .("Overall association (df = k \u2212 1) and non-linearity (df = k \u2212 2) are tested via joint Wald \u03c7\u00b2 tests on the Harrell restricted cubic spline basis (Harrell, 2015)."))
+                rcs_table$setNote("range_note", if (any_out_of_range) .("Custom reference value lies outside the observed predictor range; dose-response curve reflects spline extrapolation.") else NULL)
+                rcs_table$setNote("dropped_note", if (any_dropped) .("One or more RCS predictors were excluded during feature selection.") else NULL)
+                rcs_table$setNote("post_selection_note", if (ctx$method != "manual" && !isTRUE(private$.step_fallback)) .("Post-selection inference: Wald tests and confidence bands are conditional on data-driven feature selection.") else NULL)
+            }
+
+            private$.last_rcs_summaries <- summaries
+        },
+
+        .rcsPlot = function(image, ggtheme, theme, ...) {
+            .renderRcsPlot(
+                image = image,
+                ggtheme = ggtheme,
+                theme = theme,
+                options = self$options
+            )
+        },
+
         .rocPlot = function(image, ggtheme, theme, ...) {
             .renderClassifierRocPlot(
                 image = image,
@@ -1835,7 +2174,7 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             return(TRUE)
         },
         
-        .prepare_forest_data = function(fit, X_selected, is_multinomial, y_levels) {
+        .prepare_forest_data = function(fit, X_selected, is_multinomial, y_levels, rcs_cols = character(0)) {
             forest_list <- list()
             
             if (is_multinomial) {
@@ -1849,6 +2188,8 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 for (level in comparison_levels) {
                     for (term in terms) {
                         if (term == "(Intercept)") next
+                        clean_col_name <- gsub("^`|`$", "", term)
+                        if (clean_col_name %in% rcs_cols) next
                         
                         est <- coef_matrix[level, term]
                         se <- se_matrix[level, term]
@@ -1857,7 +2198,6 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                         ci_lower <- exp(est - 1.96 * se)
                         ci_upper <- exp(est + 1.96 * se)
                         
-                        clean_col_name <- gsub("^`|`$", "", term)
                         if (clean_col_name %in% colnames(X_selected)) {
                             disp_name <- clean_col_name
                         } else {
@@ -1878,13 +2218,14 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 for (i in seq_along(terms)) {
                     term_name <- terms[i]
                     if (term_name == "(Intercept)") next
+                    clean_col_name <- gsub("^`|`$", "", term_name)
+                    if (clean_col_name %in% rcs_cols) next
                     
                     est <- as.numeric(fit$coefficients[i])
                     odds_ratio <- exp(est)
                     ci_lower <- exp(as.numeric(fit$ci.lower[i]))
                     ci_upper <- exp(as.numeric(fit$ci.upper[i]))
                     
-                    clean_col_name <- gsub("^`|`$", "", term_name)
                     if (clean_col_name %in% colnames(X_selected)) {
                         disp_name <- clean_col_name
                     } else {
@@ -1907,15 +2248,15 @@ mLRClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 for (i in seq_along(terms)) {
                     term_name <- terms[i]
                     if (term_name == "(Intercept)") next
-                    
+                    clean_col_name <- gsub("^`|`$", "", term_name)
+                    if (clean_col_name %in% rcs_cols) next
+
                     est <- coef_matrix[term_name, "Estimate"]
                     se <- coef_matrix[term_name, "Std. Error"]
-                    
                     odds_ratio <- exp(est)
                     ci_lower <- exp(est - 1.96 * se)
                     ci_upper <- exp(est + 1.96 * se)
-                    
-                    clean_col_name <- gsub("^`|`$", "", term_name)
+
                     if (clean_col_name %in% colnames(X_selected)) {
                         disp_name <- clean_col_name
                     } else {

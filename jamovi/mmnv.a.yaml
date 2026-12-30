@@ -13,6 +13,16 @@ options:
     - name: data
       type: Data
 
+    - name: dataFormat
+      title: Data format
+      type: List
+      options:
+        - title: Wide (columns per time point)
+          name:  wide
+        - title: Long (one row per visit)
+          name:  long
+      default: wide
+
     - name: rmCells
       title: Repeated measures cells (within-subjects)
       type: Variables
@@ -26,6 +36,39 @@ options:
       title: Within-subjects factor name
       type: String
       default: Time
+
+    - name: mmrmDep
+      title: Dependent variable (long format)
+      type: Variable
+      suggested:
+        - continuous
+      permitted:
+        - numeric
+      required: false
+
+    - name: mmrmVisit
+      title: Time / Visit variable (long format)
+      type: Variable
+      suggested:
+        - nominal
+        - ordinal
+      permitted:
+        - factor
+        - numeric
+      required: false
+
+    - name: mmrmSubjectId
+      title: Subject ID (long format)
+      type: Variable
+      suggested:
+        - nominal
+        - ordinal
+        - id
+      permitted:
+        - factor
+        - numeric
+        - id
+      required: false
 
     - name: between
       title: Between-subjects factors
@@ -45,6 +88,95 @@ options:
       permitted:
         - numeric
       default: []
+
+    - name: showMmrm
+      title: Mixed Model for Repeated Measures (MMRM)
+      type: Bool
+      default: false
+
+    - name: mmrmCovStruct
+      title: Covariance structure
+      type: List
+      options:
+        - title: Unstructured (UN)
+          name:  un
+        - title: Toeplitz (TOEP)
+          name:  toep
+        - title: Heterogeneous Toeplitz (TOEPH)
+          name:  toeph
+        - title: Autoregressive AR(1)
+          name:  ar1
+        - title: Heterogeneous AR(1) (ARH(1))
+          name:  arh1
+        - title: Compound Symmetry (CS)
+          name:  cs
+        - title: Heterogeneous CS (CSH)
+          name:  csh
+      default: un
+
+    - name: mmrmDfMethod
+      title: Degrees of freedom method
+      type: List
+      options:
+        - title: Kenward-Roger
+          name:  kr
+        - title: Satterthwaite
+          name:  satterthwaite
+      default: kr
+
+    - name: mmrmCovByTime
+      title: Include covariate × time interactions
+      type: Bool
+      default: true
+
+    - name: mmrmPAdjust
+      title: Multiple comparison adjustment
+      type: List
+      options:
+        - title: None
+          name:  none
+        - title: Holm
+          name:  holm
+        - title: Bonferroni
+          name:  bonferroni
+        - title: Benjamini-Hochberg (FDR)
+          name:  bh
+      default: holm
+
+    - name: showMmrmFit
+      title: Model fit & summary
+      type: Bool
+      default: true
+
+    - name: showMmrmAnova
+      title: Type III tests of fixed effects
+      type: Bool
+      default: true
+
+    - name: showMmrmParams
+      title: Fixed effects parameter estimates
+      type: Bool
+      default: false
+
+    - name: showMmrmEmm
+      title: Estimated marginal means (LS-means)
+      type: Bool
+      default: true
+
+    - name: showMmrmContrasts
+      title: Pairwise comparisons
+      type: Bool
+      default: true
+
+    - name: showMmrmCovMat
+      title: Estimated covariance / correlation matrix
+      type: Bool
+      default: false
+
+    - name: showMmrmPlot
+      title: MMRM LS-means trajectory plot
+      type: Bool
+      default: true
 
     - name: testPillai
       title: Pillai's trace

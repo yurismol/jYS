@@ -80,6 +80,16 @@ options:
         - numeric
         - factor
 
+    - name: rcsVars
+      title: Restricted Cubic Splines (RCS)
+      type: Variables
+      required: false
+      suggested:
+        - continuous
+      permitted:
+        - numeric
+      default: null
+
     - name: timeDepVars
       title: Time-varying Effects (Cox)
       type: Variables
@@ -172,6 +182,11 @@ options:
         - ordinal
       permitted:
         - factor
+
+    - name: adjCompRisks
+      title: Account for competing risks (Adjusted CIF / RMTL)
+      type: Bool
+      default: false
 
     - name: adjCI
       title: Confidence intervals (bootstrap)
@@ -300,4 +315,89 @@ options:
         - title: Set3
           name:  Set3
       default: none
+
+    - name: rcsKnots
+      title: Number of Knots
+      type: List
+      options:
+        - name: k3
+          title: 3 knots (10th, 50th, 90th quantiles)
+        - name: k4
+          title: 4 knots (5th, 35th, 65th, 95th quantiles)
+        - name: k5
+          title: 5 knots (5th, 27.5th, 50th, 72.5th, 95th quantiles)
+      default: k4
+
+    - name: rcsRef
+      title: Reference Value
+      type: List
+      options:
+        - name: median
+          title: Sample Median
+        - name: mean
+          title: Sample Mean
+        - name: custom
+          title: Custom Value
+      default: median
+
+    - name: rcsRefValue
+      title: Custom Reference Value(s)
+      type: String
+      default: ""
+
+    - name: showRcsPlot
+      title: Dose-Response Plot(s) (HR / sHR)
+      type: Bool
+      default: true
+
+    - name: rcsXRange
+      title: Predictor X-Axis Range
+      type: List
+      options:
+        - name: p25_975
+          title: 2.5th–97.5th Percentile
+        - name: p01_99
+          title: 1st–99th Percentile
+        - name: full
+          title: Full Data Range (min–max)
+        - name: custom
+          title: Custom Range
+      default: p25_975
+
+    - name: rcsXMin
+      title: X-Axis Minimum
+      type: String
+      default: ""
+
+    - name: rcsXMax
+      title: X-Axis Maximum
+      type: String
+      default: ""
+
+    - name: rcsYLimit
+      title: Limit Y-Axis Range (HR / sHR)
+      type: Bool
+      default: false
+
+    - name: rcsYMin
+      title: Y-Axis Minimum
+      type: Number
+      default: 0.2
+      min: 0.001
+
+    - name: rcsYMax
+      title: Y-Axis Maximum
+      type: Number
+      default: 5
+      min: 0.05
+
+    - name: rcsLogY
+      title: Logarithmic Y-Axis
+      type: Bool
+      default: false
+
+    - name: rcsShowRug
+      title: Show Rug Plot
+      type: Bool
+      default: true
 ...

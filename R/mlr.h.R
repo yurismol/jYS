@@ -9,6 +9,7 @@ mLROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             dep = NULL,
             refLevel = NULL,
             covs = NULL,
+            rcsVars = NULL,
             factors = NULL,
             group = NULL,
             selgroup = NULL,
@@ -36,6 +37,18 @@ mLROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             forestLog = FALSE,
             forestClip = FALSE,
             forestClipThreshold = 10,
+            rcsKnots = "k4",
+            rcsRef = "median",
+            rcsRefValue = "",
+            showRcsPlot = TRUE,
+            rcsXRange = "p25_975",
+            rcsXMin = "",
+            rcsXMax = "",
+            rcsYLimit = FALSE,
+            rcsYMin = 0.2,
+            rcsYMax = 5,
+            rcsLogY = FALSE,
+            rcsShowRug = TRUE,
             seed = 42, ...) {
 
             super$initialize(
@@ -64,6 +77,14 @@ mLROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "continuous"),
                 permitted=list(
                     "numeric"))
+            private$..rcsVars <- jmvcore::OptionVariables$new(
+                "rcsVars",
+                rcsVars,
+                suggested=list(
+                    "continuous"),
+                permitted=list(
+                    "numeric"),
+                default=NULL)
             private$..factors <- jmvcore::OptionVariables$new(
                 "factors",
                 factors,
@@ -224,6 +245,69 @@ mLROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 "forestClipThreshold",
                 forestClipThreshold,
                 default=10)
+            private$..rcsKnots <- jmvcore::OptionList$new(
+                "rcsKnots",
+                rcsKnots,
+                options=list(
+                    "k3",
+                    "k4",
+                    "k5"),
+                default="k4")
+            private$..rcsRef <- jmvcore::OptionList$new(
+                "rcsRef",
+                rcsRef,
+                options=list(
+                    "median",
+                    "mean",
+                    "custom"),
+                default="median")
+            private$..rcsRefValue <- jmvcore::OptionString$new(
+                "rcsRefValue",
+                rcsRefValue,
+                default="")
+            private$..showRcsPlot <- jmvcore::OptionBool$new(
+                "showRcsPlot",
+                showRcsPlot,
+                default=TRUE)
+            private$..rcsXRange <- jmvcore::OptionList$new(
+                "rcsXRange",
+                rcsXRange,
+                options=list(
+                    "p25_975",
+                    "p01_99",
+                    "full",
+                    "custom"),
+                default="p25_975")
+            private$..rcsXMin <- jmvcore::OptionString$new(
+                "rcsXMin",
+                rcsXMin,
+                default="")
+            private$..rcsXMax <- jmvcore::OptionString$new(
+                "rcsXMax",
+                rcsXMax,
+                default="")
+            private$..rcsYLimit <- jmvcore::OptionBool$new(
+                "rcsYLimit",
+                rcsYLimit,
+                default=FALSE)
+            private$..rcsYMin <- jmvcore::OptionNumber$new(
+                "rcsYMin",
+                rcsYMin,
+                default=0.2,
+                min=0.001)
+            private$..rcsYMax <- jmvcore::OptionNumber$new(
+                "rcsYMax",
+                rcsYMax,
+                default=5,
+                min=0.05)
+            private$..rcsLogY <- jmvcore::OptionBool$new(
+                "rcsLogY",
+                rcsLogY,
+                default=FALSE)
+            private$..rcsShowRug <- jmvcore::OptionBool$new(
+                "rcsShowRug",
+                rcsShowRug,
+                default=TRUE)
             private$..seed <- jmvcore::OptionInteger$new(
                 "seed",
                 seed,
@@ -236,6 +320,7 @@ mLROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..dep)
             self$.addOption(private$..refLevel)
             self$.addOption(private$..covs)
+            self$.addOption(private$..rcsVars)
             self$.addOption(private$..factors)
             self$.addOption(private$..group)
             self$.addOption(private$..selgroup)
@@ -263,6 +348,18 @@ mLROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..forestLog)
             self$.addOption(private$..forestClip)
             self$.addOption(private$..forestClipThreshold)
+            self$.addOption(private$..rcsKnots)
+            self$.addOption(private$..rcsRef)
+            self$.addOption(private$..rcsRefValue)
+            self$.addOption(private$..showRcsPlot)
+            self$.addOption(private$..rcsXRange)
+            self$.addOption(private$..rcsXMin)
+            self$.addOption(private$..rcsXMax)
+            self$.addOption(private$..rcsYLimit)
+            self$.addOption(private$..rcsYMin)
+            self$.addOption(private$..rcsYMax)
+            self$.addOption(private$..rcsLogY)
+            self$.addOption(private$..rcsShowRug)
             self$.addOption(private$..seed)
             self$.addOption(private$..predClass)
             self$.addOption(private$..predProb)
@@ -271,6 +368,7 @@ mLROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         dep = function() private$..dep$value,
         refLevel = function() private$..refLevel$value,
         covs = function() private$..covs$value,
+        rcsVars = function() private$..rcsVars$value,
         factors = function() private$..factors$value,
         group = function() private$..group$value,
         selgroup = function() private$..selgroup$value,
@@ -298,6 +396,18 @@ mLROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         forestLog = function() private$..forestLog$value,
         forestClip = function() private$..forestClip$value,
         forestClipThreshold = function() private$..forestClipThreshold$value,
+        rcsKnots = function() private$..rcsKnots$value,
+        rcsRef = function() private$..rcsRef$value,
+        rcsRefValue = function() private$..rcsRefValue$value,
+        showRcsPlot = function() private$..showRcsPlot$value,
+        rcsXRange = function() private$..rcsXRange$value,
+        rcsXMin = function() private$..rcsXMin$value,
+        rcsXMax = function() private$..rcsXMax$value,
+        rcsYLimit = function() private$..rcsYLimit$value,
+        rcsYMin = function() private$..rcsYMin$value,
+        rcsYMax = function() private$..rcsYMax$value,
+        rcsLogY = function() private$..rcsLogY$value,
+        rcsShowRug = function() private$..rcsShowRug$value,
         seed = function() private$..seed$value,
         predClass = function() private$..predClass$value,
         predProb = function() private$..predProb$value),
@@ -305,6 +415,7 @@ mLROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..dep = NA,
         ..refLevel = NA,
         ..covs = NA,
+        ..rcsVars = NA,
         ..factors = NA,
         ..group = NA,
         ..selgroup = NA,
@@ -332,6 +443,18 @@ mLROptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..forestLog = NA,
         ..forestClip = NA,
         ..forestClipThreshold = NA,
+        ..rcsKnots = NA,
+        ..rcsRef = NA,
+        ..rcsRefValue = NA,
+        ..showRcsPlot = NA,
+        ..rcsXRange = NA,
+        ..rcsXMin = NA,
+        ..rcsXMax = NA,
+        ..rcsYLimit = NA,
+        ..rcsYMin = NA,
+        ..rcsYMax = NA,
+        ..rcsLogY = NA,
+        ..rcsShowRug = NA,
         ..seed = NA,
         ..predClass = NA,
         ..predProb = NA)
@@ -345,6 +468,8 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         coeffTable = function() private$.items[["coeffTable"]],
         formulaHtml = function() private$.items[["formulaHtml"]],
         forestPlot = function() private$.items[["forestPlot"]],
+        rcsTable = function() private$.items[["rcsTable"]],
+        rcsPlots = function() private$.items[["rcsPlots"]],
         rocTable = function() private$.items[["rocTable"]],
         rocPlot = function() private$.items[["rocPlot"]],
         riskTable = function() private$.items[["riskTable"]],
@@ -370,6 +495,8 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 clearWith=list(
                     "dep",
                     "covs",
+                    "rcsVars",
+                    "rcsKnots",
                     "factors",
                     "method",
                     "firth",
@@ -420,6 +547,8 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 clearWith=list(
                     "dep",
                     "covs",
+                    "rcsVars",
+                    "rcsKnots",
                     "factors",
                     "method",
                     "firth",
@@ -477,6 +606,8 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 clearWith=list(
                     "dep",
                     "covs",
+                    "rcsVars",
+                    "rcsKnots",
                     "factors",
                     "method",
                     "firth",
@@ -495,6 +626,8 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 clearWith=list(
                     "dep",
                     "covs",
+                    "rcsVars",
+                    "rcsKnots",
                     "factors",
                     "method",
                     "firth",
@@ -507,12 +640,112 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "forestClipThreshold")))
             self$add(jmvcore::Table$new(
                 options=options,
+                name="rcsTable",
+                title="Restricted Cubic Splines \u2013 Non-linearity Test",
+                visible="(length(rcsVars) > 0)",
+                clearWith=list(
+                    "dep",
+                    "refLevel",
+                    "covs",
+                    "rcsVars",
+                    "rcsKnots",
+                    "rcsRef",
+                    "rcsRefValue",
+                    "factors",
+                    "method",
+                    "firth",
+                    "elastic_alpha",
+                    "lasso_penalty",
+                    "group",
+                    "selgroup"),
+                columns=list(
+                    list(
+                        `name`="var", 
+                        `title`="Predictor", 
+                        `type`="text"),
+                    list(
+                        `name`="knots", 
+                        `title`="Knots (k)", 
+                        `type`="integer"),
+                    list(
+                        `name`="knotPos", 
+                        `title`="Knot Positions", 
+                        `type`="text"),
+                    list(
+                        `name`="refVal", 
+                        `title`="Reference", 
+                        `type`="number"),
+                    list(
+                        `name`="overallChi2", 
+                        `title`="Overall \u03C7\u00B2", 
+                        `type`="number"),
+                    list(
+                        `name`="overallDf", 
+                        `title`="Overall df", 
+                        `type`="integer"),
+                    list(
+                        `name`="overallP", 
+                        `title`="Overall p", 
+                        `type`="number", 
+                        `format`="zto,pvalue"),
+                    list(
+                        `name`="nlChi2", 
+                        `title`="Non-linear \u03C7\u00B2", 
+                        `type`="number"),
+                    list(
+                        `name`="nlDf", 
+                        `title`="Non-linear df", 
+                        `type`="integer"),
+                    list(
+                        `name`="nlP", 
+                        `title`="Non-linearity p", 
+                        `type`="number", 
+                        `format`="zto,pvalue"))))
+            self$add(jmvcore::Array$new(
+                options=options,
+                name="rcsPlots",
+                title="Dose-Response Curves (Odds Ratio)",
+                visible="(showRcsPlot && !is.null(rcsVars) && length(rcsVars) > 0)",
+                template=jmvcore::Image$new(
+                    options=options,
+                    width=600,
+                    height=450,
+                    renderFun=".rcsPlot"),
+                clearWith=list(
+                    "dep",
+                    "refLevel",
+                    "covs",
+                    "rcsVars",
+                    "rcsKnots",
+                    "rcsRef",
+                    "rcsRefValue",
+                    "showRcsPlot",
+                    "rcsXRange",
+                    "rcsXMin",
+                    "rcsXMax",
+                    "rcsYLimit",
+                    "rcsYMin",
+                    "rcsYMax",
+                    "rcsLogY",
+                    "rcsShowRug",
+                    "palBrewer",
+                    "factors",
+                    "method",
+                    "firth",
+                    "elastic_alpha",
+                    "lasso_penalty",
+                    "group",
+                    "selgroup")))
+            self$add(jmvcore::Table$new(
+                options=options,
                 name="rocTable",
                 title="ROC Quantitative Evaluation",
                 visible="(show_roc && show_roc_table)",
                 clearWith=list(
                     "dep",
                     "covs",
+                    "rcsVars",
+                    "rcsKnots",
                     "factors",
                     "method",
                     "firth",
@@ -566,6 +799,8 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 clearWith=list(
                     "dep",
                     "covs",
+                    "rcsVars",
+                    "rcsKnots",
                     "factors",
                     "method",
                     "firth",
@@ -591,6 +826,8 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 clearWith=list(
                     "dep",
                     "covs",
+                    "rcsVars",
+                    "rcsKnots",
                     "factors",
                     "method",
                     "firth",
@@ -638,6 +875,8 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 clearWith=list(
                     "dep",
                     "covs",
+                    "rcsVars",
+                    "rcsKnots",
                     "factors",
                     "method",
                     "firth",
@@ -680,6 +919,8 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "dep",
                     "refLevel",
                     "covs",
+                    "rcsVars",
+                    "rcsKnots",
                     "factors",
                     "method",
                     "firth",
@@ -700,6 +941,8 @@ mLRResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     "dep",
                     "refLevel",
                     "covs",
+                    "rcsVars",
+                    "rcsKnots",
                     "factors",
                     "method",
                     "firth",
@@ -743,6 +986,7 @@ mLRBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param dep .
 #' @param refLevel .
 #' @param covs .
+#' @param rcsVars .
 #' @param factors .
 #' @param group .
 #' @param selgroup .
@@ -770,6 +1014,18 @@ mLRBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param forestLog .
 #' @param forestClip .
 #' @param forestClipThreshold .
+#' @param rcsKnots .
+#' @param rcsRef .
+#' @param rcsRefValue .
+#' @param showRcsPlot .
+#' @param rcsXRange .
+#' @param rcsXMin .
+#' @param rcsXMax .
+#' @param rcsYLimit .
+#' @param rcsYMin .
+#' @param rcsYMax .
+#' @param rcsLogY .
+#' @param rcsShowRug .
 #' @param seed .
 #' @return A results object containing:
 #' \tabular{llllll}{
@@ -777,6 +1033,8 @@ mLRBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #'   \code{results$coeffTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$formulaHtml} \tab \tab \tab \tab \tab a html \cr
 #'   \code{results$forestPlot} \tab \tab \tab \tab \tab an image \cr
+#'   \code{results$rcsTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$rcsPlots} \tab \tab \tab \tab \tab an array of images \cr
 #'   \code{results$rocTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$rocPlot} \tab \tab \tab \tab \tab an array of images \cr
 #'   \code{results$riskTable} \tab \tab \tab \tab \tab a table \cr
@@ -797,6 +1055,7 @@ mLR <- function(
     dep,
     refLevel,
     covs,
+    rcsVars = NULL,
     factors,
     group,
     selgroup,
@@ -824,6 +1083,18 @@ mLR <- function(
     forestLog = FALSE,
     forestClip = FALSE,
     forestClipThreshold = 10,
+    rcsKnots = "k4",
+    rcsRef = "median",
+    rcsRefValue = "",
+    showRcsPlot = TRUE,
+    rcsXRange = "p25_975",
+    rcsXMin = "",
+    rcsXMax = "",
+    rcsYLimit = FALSE,
+    rcsYMin = 0.2,
+    rcsYMax = 5,
+    rcsLogY = FALSE,
+    rcsShowRug = TRUE,
     seed = 42) {
 
     if ( ! requireNamespace("jmvcore", quietly=TRUE))
@@ -831,6 +1102,7 @@ mLR <- function(
 
     if ( ! missing(dep)) dep <- jmvcore::resolveQuo(jmvcore::enquo(dep))
     if ( ! missing(covs)) covs <- jmvcore::resolveQuo(jmvcore::enquo(covs))
+    if ( ! missing(rcsVars)) rcsVars <- jmvcore::resolveQuo(jmvcore::enquo(rcsVars))
     if ( ! missing(factors)) factors <- jmvcore::resolveQuo(jmvcore::enquo(factors))
     if ( ! missing(group)) group <- jmvcore::resolveQuo(jmvcore::enquo(group))
     if (missing(data))
@@ -838,6 +1110,7 @@ mLR <- function(
             parent.frame(),
             `if`( ! missing(dep), dep, NULL),
             `if`( ! missing(covs), covs, NULL),
+            `if`( ! missing(rcsVars), rcsVars, NULL),
             `if`( ! missing(factors), factors, NULL),
             `if`( ! missing(group), group, NULL))
 
@@ -849,6 +1122,7 @@ mLR <- function(
         dep = dep,
         refLevel = refLevel,
         covs = covs,
+        rcsVars = rcsVars,
         factors = factors,
         group = group,
         selgroup = selgroup,
@@ -876,6 +1150,18 @@ mLR <- function(
         forestLog = forestLog,
         forestClip = forestClip,
         forestClipThreshold = forestClipThreshold,
+        rcsKnots = rcsKnots,
+        rcsRef = rcsRef,
+        rcsRefValue = rcsRefValue,
+        showRcsPlot = showRcsPlot,
+        rcsXRange = rcsXRange,
+        rcsXMin = rcsXMin,
+        rcsXMax = rcsXMax,
+        rcsYLimit = rcsYLimit,
+        rcsYMin = rcsYMin,
+        rcsYMax = rcsYMax,
+        rcsLogY = rcsLogY,
+        rcsShowRug = rcsShowRug,
         seed = seed)
 
     analysis <- mLRClass$new(

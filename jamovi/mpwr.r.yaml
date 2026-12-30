@@ -86,6 +86,60 @@ items:
           type: text
           superTitle: User Defined
 
+    - name:  interpretationHtml
+      title: Result Interpretation & Option Guide
+      type:  Html
+      visible: (show_interpretation)
+      clearWith:
+        - calc
+        - design
+        - es
+        - power
+        - n
+        - alt
+        - alpha
+        - n_ratio
+        - var_ratio
+        - k_total
+        - k_tested
+        - base_prob
+        - r2_predictor
+        - df_chisq
+        - factor_levels
+        - k_covariates
+        - margin
+        - crt
+        - cluster_size
+        - icc
+        - show_interpretation
+
+    - name:  methodologyHtml
+      title: Methodological Rationale & Assumptions
+      type:  Html
+      visible: (show_methodology)
+      clearWith:
+        - calc
+        - design
+        - es
+        - power
+        - n
+        - alt
+        - alpha
+        - n_ratio
+        - var_ratio
+        - k_total
+        - k_tested
+        - base_prob
+        - r2_predictor
+        - df_chisq
+        - factor_levels
+        - k_covariates
+        - margin
+        - crt
+        - cluster_size
+        - icc
+        - show_methodology
+
     - name:  plot
       title: Type 1 and Type 2 Error Plots
       type:  Image

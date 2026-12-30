@@ -48,6 +48,10 @@ items:
             title: Max Net Benefit
             type: number
             format: zto
+          - name: cnb
+            title: Continuous NB
+            type: number
+            format: zto
           - name: opt_thresh
             title: Optimal Threshold
             type: number
@@ -124,6 +128,26 @@ items:
           - threshMax
           - threshStep
           - harm
+          - recalibrate
+          - palBrewer
+
+    - name: impactPlot
+      title: Clinical Impact Curve (per 1,000 patients)
+      type: Image
+      visible: (showImpactPlot)
+      width:  650
+      height: 450
+      renderFun: .impactPlot
+      requiresData: false
+      refs: [kerr2016]
+      clearWith:
+          - dep
+          - targetLevel
+          - probs
+          - scores
+          - threshMin
+          - threshMax
+          - threshStep
           - recalibrate
           - palBrewer
 

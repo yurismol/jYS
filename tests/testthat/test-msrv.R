@@ -771,16 +771,24 @@ test_that("mSRV adjusted curves auto-switch Survival <-> Competing Risks CIF and
     cr_items <- setNames(ry_items$compRisksSection$items, vapply(ry_items$compRisksSection$items, `[[`, "", "name"))
     expect_true("adjRiskTable" %in% names(adj_items))
     expect_true("fgRiskTable" %in% names(cr_items))
-    adj_sum_cols <- vapply(adj_items$adjSummaryTable$columns, function(x) as.character(x$name), "")
-    expect_true("cif" %in% adj_sum_cols)
-    expect_true(all(c("compEvent", "compCensor", "showCompRisks") %in% adj_items$adjSummaryTable$clearWith))
-    expect_true(all(c("compEvent", "compCensor", "showCompRisks") %in% adj_items$adjPlot$clearWith))
+    adj_sum_cols <- setNames(adj_items$adjSummaryTable$columns, vapply(adj_items$adjSummaryTable$columns, function(x) as.character(x$name), ""))
+    expect_true("cif" %in% names(adj_sum_cols))
+    expect_identical(adj_sum_cols$cif$visible, "(showCompRisks || adjCompRisks)")
+    expect_identical(adj_sum_cols$median$visible, "(showCompRisks == FALSE && adjCompRisks == FALSE)")
+    adj_risk_cols <- setNames(adj_items$adjRiskTable$columns, vapply(adj_items$adjRiskTable$columns, function(x) as.character(x$name), ""))
+    expect_identical(adj_risk_cols$nCompEvent$visible, "(showCompRisks || adjCompRisks)")
+    expect_true(all(c("compEvent", "compCensor", "showCompRisks", "adjCompRisks") %in% adj_items$adjSummaryTable$clearWith))
+    expect_true(all(c("compEvent", "compCensor", "showCompRisks", "adjCompRisks") %in% adj_items$adjPlot$clearWith))
 
     u_txt <- paste(readLines(u_path, warn = FALSE), collapse = "\n")
     expect_match(u_txt, "name:\\s*adjTable")
+    expect_match(u_txt, "name:\\s*adjCompRisks")
     expect_match(u_txt, "name:\\s*showFgRiskTable")
+    expect_match(u_txt, "name:\\s*showCompRisks")
+    expect_match(u_txt, "Event and censored levels can be customized under 'Competing Risks Analysis' below")
+    expect_match(u_txt, "Also switches Adjusted Survival Curves to Adjusted CIF / RMTL")
 
-    # 2. Competing risks auto-detection in adjSection (mgus2) even with showCompRisks = FALSE
+    # 2a. Three-valued status with showCompRisks = FALSE stays on survival scale (treats other values as censored)
     etime <- with(survival::mgus2, ifelse(pstat == 0, futime, ptime))
     ev_num <- with(survival::mgus2, ifelse(pstat == 0, 2 * death, 1))
     df_cr <- data.frame(
@@ -789,8 +797,14 @@ test_that("mSRV adjusted curves auto-switch Survival <-> Competing Risks CIF and
         sex = survival::mgus2$sex,
         age = survival::mgus2$age
     )
+    df_bin <- data.frame(
+        time = etime,
+        bin_ev = ifelse(ev_num == 1, 1L, 0L),
+        sex = survival::mgus2$sex,
+        age = survival::mgus2$age
+    )
 
-    res_adj_pcm <- mSRV_fn(
+    res_adj_surv_3val <- mSRV_fn(
         data = df_cr,
         elapsed = "time",
         status = "status",
@@ -803,9 +817,77 @@ test_that("mSRV adjusted curves auto-switch Survival <-> Competing Risks CIF and
         adjCI = TRUE,
         showCompRisks = FALSE
     )
+    res_bin <- mSRV_fn(
+        data = df_bin,
+        elapsed = "time",
+        status = "bin_ev",
+        statusEvent = "1",
+        covariates = "age",
+        showKm = FALSE,
+        showCox = FALSE,
+        showAdjCurves = TRUE,
+        adjExposure = "sex",
+        adjCI = TRUE,
+        showCompRisks = FALSE
+    )
+    expect_s3_class(res_adj_surv_3val, "mSRVResults")
+    adj_tbl_3val <- res_adj_surv_3val$adjSection$adjSummaryTable
+    expect_false("comp_switch_note" %in% names(adj_tbl_3val$notes))
+    expect_equal(adj_tbl_3val$getColumn("rmst")$title, "Adjusted RMST")
+    expect_false(adj_tbl_3val$getColumn("cif")$visible)
+    expect_true(adj_tbl_3val$getColumn("median")$visible)
+    expect_identical(res_adj_surv_3val$adjSection$adjPlot$state$mode, "survival")
+    expect_equal(adj_tbl_3val$asDF$n, res_bin$adjSection$adjSummaryTable$asDF$n)
+    expect_equal(adj_tbl_3val$asDF$events, res_bin$adjSection$adjSummaryTable$asDF$events)
+    expect_equal(adj_tbl_3val$asDF$median, res_bin$adjSection$adjSummaryTable$asDF$median, tolerance = 1e-8)
+    expect_equal(adj_tbl_3val$asDF$rmst, res_bin$adjSection$adjSummaryTable$asDF$rmst, tolerance = 1e-8)
+    for (z in c("F", "M")) {
+        expect_equal(
+            res_adj_surv_3val$adjSection$adjPlot$state$curves[[z]]$surv,
+            res_bin$adjSection$adjPlot$state$curves[[z]]$surv,
+            tolerance = 1e-8
+        )
+    }
+
+    # Numeric 3-valued status (0, 1, 2) with showCompRisks = FALSE also stays on survival scale
+    df_cr_num <- df_cr
+    df_cr_num$status <- ev_num
+    res_adj_num_3val <- mSRV_fn(
+        data = df_cr_num,
+        elapsed = "time",
+        status = "status",
+        statusEvent = "1",
+        covariates = "age",
+        showKm = FALSE,
+        showCox = FALSE,
+        showAdjCurves = TRUE,
+        adjExposure = "sex",
+        showCompRisks = FALSE
+    )
+    expect_identical(res_adj_num_3val$adjSection$adjPlot$state$mode, "survival")
+    expect_equal(res_adj_num_3val$adjSection$adjSummaryTable$asDF$rmst, res_bin$adjSection$adjSummaryTable$asDF$rmst, tolerance = 1e-8)
+
+    # 2b. Competing risks CIF mode in adjSection (mgus2) when showCompRisks = TRUE
+    res_adj_pcm <- mSRV_fn(
+        data = df_cr,
+        elapsed = "time",
+        status = "status",
+        statusEvent = "pcm",
+        covariates = "age",
+        showKm = FALSE,
+        showCox = FALSE,
+        showAdjCurves = TRUE,
+        adjExposure = "sex",
+        adjCI = TRUE,
+        showCompRisks = TRUE,
+        compEvent = "pcm",
+        compCensor = "censor"
+    )
     expect_s3_class(res_adj_pcm, "mSRVResults")
     adj_tbl_pcm <- res_adj_pcm$adjSection$adjSummaryTable
     expect_true("comp_switch_note" %in% names(adj_tbl_pcm$notes))
+    expect_true(adj_tbl_pcm$getColumn("cif")$visible)
+    expect_false(adj_tbl_pcm$getColumn("median")$visible)
     df_pcm <- adj_tbl_pcm$asDF
     expect_equal(nrow(df_pcm), 2L)
     expect_true(all(is.finite(df_pcm$cif) & df_pcm$cif > 0 & df_pcm$cif < 1))
@@ -846,7 +928,8 @@ test_that("mSRV adjusted curves auto-switch Survival <-> Competing Risks CIF and
         options = mSRVOptions$new(
             elapsed = "time", status = "status", statusEvent = "pcm",
             covariates = "age", showKm = FALSE, showCox = FALSE,
-            showAdjCurves = TRUE, adjExposure = "sex", adjCI = TRUE
+            showAdjCurves = TRUE, adjExposure = "sex", adjCI = TRUE,
+            showCompRisks = TRUE, compEvent = "pcm", compCensor = "censor"
         ),
         data = df_cr
     )
@@ -870,14 +953,8 @@ test_that("mSRV adjusted curves auto-switch Survival <-> Competing Risks CIF and
     expect_true(isTRUE(ok_cif_plot))
     expect_false(any(grepl("Scale for|already present|Replacing|deprecated|legend\\.position", msgs, ignore.case = TRUE)))
 
-    # 3. Single-event binary data keeps mode == "survival"
-    df_bin <- data.frame(
-        time = etime,
-        bin_ev = ifelse(ev_num == 1, 1L, 0L),
-        sex = survival::mgus2$sex,
-        age = survival::mgus2$age
-    )
-    res_bin <- mSRV_fn(
+    # 3. Single-event binary data keeps mode == "survival" even when showCompRisks = TRUE
+    res_bin_cr <- mSRV_fn(
         data = df_bin,
         elapsed = "time",
         status = "bin_ev",
@@ -886,11 +963,14 @@ test_that("mSRV adjusted curves auto-switch Survival <-> Competing Risks CIF and
         showKm = FALSE,
         showCox = FALSE,
         showAdjCurves = TRUE,
-        adjExposure = "sex"
+        adjExposure = "sex",
+        showCompRisks = TRUE
     )
-    expect_identical(res_bin$adjSection$adjPlot$state$mode, "survival")
-    expect_false("comp_switch_note" %in% names(res_bin$adjSection$adjSummaryTable$notes))
-    expect_equal(res_bin$adjSection$adjSummaryTable$getColumn("rmst")$title, "Adjusted RMST")
+    expect_identical(res_bin_cr$adjSection$adjPlot$state$mode, "survival")
+    expect_false("comp_switch_note" %in% names(res_bin_cr$adjSection$adjSummaryTable$notes))
+    expect_equal(res_bin_cr$adjSection$adjSummaryTable$getColumn("rmst")$title, "Adjusted RMST")
+    expect_false(res_bin_cr$adjSection$adjSummaryTable$getColumn("cif")$visible)
+    expect_true(res_bin_cr$adjSection$adjSummaryTable$getColumn("median")$visible)
 
     # 4. Counting-process (tstart + subjectId) works in Adjusted CIF mode
     df_cp <- na.omit(df_cr)
@@ -907,7 +987,10 @@ test_that("mSRV adjusted curves auto-switch Survival <-> Competing Risks CIF and
         showKm = FALSE,
         showCox = FALSE,
         showAdjCurves = TRUE,
-        adjExposure = "sex"
+        adjExposure = "sex",
+        showCompRisks = TRUE,
+        compEvent = "pcm",
+        compCensor = "censor"
     )
     expect_identical(res_cp$adjSection$adjPlot$state$mode, "cif")
     expect_equal(res_cp$adjSection$adjSummaryTable$asDF$cif, df_pcm$cif, tolerance = 1e-6)
@@ -987,4 +1070,471 @@ test_that("mSRV adjusted curves auto-switch Survival <-> Competing Risks CIF and
     priv$.fillRiskTable(tbl_mock, rt_surv, comp_mode = FALSE, event_col_title = "N Events")
     expect_equal(tbl_mock$getColumn("nEvent")$title, "N Events")
     expect_equal(tbl_mock$rowCount, nrow(rt_surv))
+})
+
+test_that("mSRV flags aliased exposure levels and blanks their adjusted summary rows", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    r_files <- list.files(c("R", "../../R", "../R"), pattern = "^msrv\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+    mSRV_fn <- if (exists("mSRV", mode = "function")) mSRV else jYS::mSRV
+
+    set.seed(77)
+    n <- 80
+    # 1. Survival mode: Site nested in Treatment (A -> S1,S2; B -> S3,S4), age non-collinear
+    df_nested <- data.frame(
+        time = rexp(n, rate = 0.08),
+        status = sample(c(0, 1), n, replace = TRUE, prob = c(0.3, 0.7)),
+        treatment = factor(rep(c("A", "B"), each = n / 2)),
+        site = factor(c(rep(c("S1", "S2"), each = n / 4), rep(c("S3", "S4"), each = n / 4))),
+        age = rnorm(n, mean = 60, sd = 10)
+    )
+
+    res_nested <- mSRV_fn(
+        data = df_nested,
+        elapsed = "time",
+        status = "status",
+        statusEvent = "1",
+        covariates = c("age", "site"),
+        showKm = FALSE,
+        showCox = FALSE,
+        showAdjCurves = TRUE,
+        adjExposure = "treatment",
+        adjCI = TRUE
+    )
+    expect_true("adjAliasedExposure" %in% res_nested$itemNames)
+    notice_obj <- res_nested$get("adjAliasedExposure")
+    expect_identical(notice_obj$.__enclos_env__$private$.type, jmvcore::NoticeType$WARNING)
+    expect_match(notice_obj$content, "site")
+    expect_false(grepl("\\bage\\b", notice_obj$content))
+
+    df_sum <- res_nested$adjSection$adjSummaryTable$asDF
+    expect_equal(nrow(df_sum), 2L)
+    expect_true(is.finite(df_sum$rmst[df_sum$group == "A"]))
+    expect_true(is.na(df_sum$median[df_sum$group == "B"]))
+    expect_true(is.na(df_sum$rmst[df_sum$group == "B"]))
+    expect_false("B" %in% res_nested$adjSection$adjPlot$state$levels)
+    expect_false("B" %in% names(res_nested$adjSection$adjPlot$state$curves))
+
+    # 2. Three-level partial aliasing: S1 has T1 & T2, S2 has T3 only
+    n3 <- 90
+    df_partial <- data.frame(
+        time = rexp(n3, rate = 0.07),
+        status = sample(c(0, 1), n3, replace = TRUE, prob = c(0.25, 0.75)),
+        treatment = factor(rep(c("T1", "T2", "T3"), each = n3 / 3)),
+        site = factor(c(rep("S1", 2 * (n3 / 3)), rep("S2", n3 / 3))),
+        age = rnorm(n3, mean = 55, sd = 8)
+    )
+    res_partial <- mSRV_fn(
+        data = df_partial,
+        elapsed = "time",
+        status = "status",
+        statusEvent = "1",
+        covariates = c("age", "site"),
+        showKm = FALSE,
+        showCox = FALSE,
+        showAdjCurves = TRUE,
+        adjExposure = "treatment",
+        adjCI = TRUE
+    )
+    expect_true("adjAliasedExposure" %in% res_partial$itemNames)
+    expect_match(res_partial$get("adjAliasedExposure")$content, "site")
+    df_part_sum <- res_partial$adjSection$adjSummaryTable$asDF
+    expect_true(is.finite(df_part_sum$rmst[df_part_sum$group == "T1"]))
+    expect_true(is.finite(df_part_sum$rmst[df_part_sum$group == "T2"]))
+    expect_true(is.na(df_part_sum$median[df_part_sum$group == "T3"]))
+    expect_true(is.na(df_part_sum$rmst[df_part_sum$group == "T3"]))
+    expect_equal(res_partial$adjSection$adjPlot$state$levels, c("T1", "T2"))
+
+    # 3. Competing risks CIF mode: collinear covariate blanks aliased exposure row and warns
+    df_nested_cr <- df_nested
+    df_nested_cr$status <- factor(
+        sample(c("censor", "event1", "event2"), n, replace = TRUE, prob = c(0.3, 0.4, 0.3)),
+        levels = c("censor", "event1", "event2")
+    )
+    res_cr_alias <- mSRV_fn(
+        data = df_nested_cr,
+        elapsed = "time",
+        status = "status",
+        statusEvent = "event1",
+        covariates = c("age", "site"),
+        showKm = FALSE,
+        showCox = FALSE,
+        showAdjCurves = TRUE,
+        adjExposure = "treatment",
+        showCompRisks = TRUE,
+        compEvent = "event1",
+        compCensor = "censor"
+    )
+    expect_true("adjAliasedExposure" %in% res_cr_alias$itemNames)
+    expect_match(res_cr_alias$get("adjAliasedExposure")$content, "site")
+    df_cr_sum <- res_cr_alias$adjSection$adjSummaryTable$asDF
+    expect_true(is.finite(df_cr_sum$cif[df_cr_sum$group == "A"]))
+    expect_true(is.na(df_cr_sum$cif[df_cr_sum$group == "B"]))
+    expect_true(is.na(df_cr_sum$rmst[df_cr_sum$group == "B"]))
+    expect_false("B" %in% res_cr_alias$adjSection$adjPlot$state$levels)
+
+    # 4. Collinear covariates only (not collinear with exposure) produce no aliasing warning
+    df_cov_only <- df_nested
+    df_cov_only$age_months <- df_cov_only$age * 12
+    res_cov_only <- mSRV_fn(
+        data = df_cov_only,
+        elapsed = "time",
+        status = "status",
+        statusEvent = "1",
+        covariates = c("age", "age_months"),
+        showKm = FALSE,
+        showCox = FALSE,
+        showAdjCurves = TRUE,
+        adjExposure = "treatment"
+    )
+    expect_false("adjAliasedExposure" %in% res_cov_only$itemNames)
+    df_cov_sum <- res_cov_only$adjSection$adjSummaryTable$asDF
+    expect_true(all(is.finite(df_cov_sum$rmst)))
+    expect_equal(res_cov_only$adjSection$adjPlot$state$levels, c("A", "B"))
+})
+
+test_that("mSRV supports RCS (3-5 knots, non-linearity tests, dose-response HR/sHR plots) across Cox, Firth Cox, and Fine-Gray", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    if (!exists(".rcsEvalBasis", mode = "function")) {
+        r_rcs <- list.files(c("R", "../../R", "../R"), pattern = "^rcs_helpers\\.R$", full.names = TRUE)
+        expect_true(length(r_rcs) >= 1)
+        source(r_rcs[1])
+    }
+    r_files <- list.files(c("R", "../../R", "../R"), pattern = "^msrv\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    # 1. YAML configuration verification
+    yml_a <- yaml::yaml.load_file(list.files(c("jamovi", "../../jamovi", "../jamovi"), pattern = "^msrv\\.a\\.yaml$", full.names = TRUE)[1])
+    yml_r <- yaml::yaml.load_file(list.files(c("jamovi", "../../jamovi", "../jamovi"), pattern = "^msrv\\.r\\.yaml$", full.names = TRUE)[1])
+    opt_names <- vapply(yml_a$options, function(x) x$name, character(1))
+    expect_true(all(c("rcsVars", "rcsKnots", "rcsRef", "rcsRefValue", "showRcsPlot", "rcsXRange", "rcsXMin", "rcsXMax", "rcsYLimit", "rcsYMin", "rcsYMax", "rcsLogY", "rcsShowRug", "adjCompRisks") %in% opt_names))
+    cox_sec <- yml_r$items[[which(vapply(yml_r$items, function(x) x$name == "coxSection", logical(1)))]]
+    expect_true(grepl("rcsVars", cox_sec$visible, fixed = TRUE))
+    cox_items <- cox_sec$items
+    expect_true(all(c("coxRcsTable", "coxRcsPlots") %in% vapply(cox_items, function(x) x$name, character(1))))
+    cr_items <- yml_r$items[[which(vapply(yml_r$items, function(x) x$name == "compRisksSection", logical(1)))]]$items
+    expect_true(all(c("fgRcsTable", "fgRcsPlots") %in% vapply(cr_items, function(x) x$name, character(1))))
+
+    make_rcs_srv_opts <- function(elapsed, status, statusEvent, covariates = NULL, rcsVars = NULL, group = NULL,
+                                  subjectId = NULL, showCox = TRUE, coxFirth = FALSE, coxForest = FALSE,
+                                  coxAssump = FALSE, showCompRisks = FALSE, showFineGray = FALSE,
+                                  compEvent = NULL, compCensor = NULL, showAdjCurves = FALSE, adjExposure = NULL,
+                                  adjCompRisks = FALSE,
+                                  rcsKnots = "k4", rcsRef = "median", rcsRefValue = "",
+                                  showRcsPlot = TRUE, rcsXRange = "p25_975", rcsXMin = "", rcsXMax = "",
+                                  rcsYLimit = FALSE, rcsYMin = 0.2, rcsYMax = 5, rcsLogY = FALSE, rcsShowRug = TRUE) {
+        cls <- R6::R6Class("TestSrvRcsOptions", inherit = mSRVOptions,
+            public = list(
+                initialize = function(...) {
+                    super$initialize(...)
+                    private$..rcsVars <- jmvcore::OptionVariables$new("rcsVars", rcsVars, suggested = list("continuous"), permitted = list("numeric"))
+                    private$..rcsKnots <- jmvcore::OptionList$new("rcsKnots", rcsKnots, options = list("k3", "k4", "k5"), default = "k4")
+                    private$..rcsRef <- jmvcore::OptionList$new("rcsRef", rcsRef, options = list("median", "mean", "custom"), default = "median")
+                    private$..rcsRefValue <- jmvcore::OptionString$new("rcsRefValue", rcsRefValue, default = "")
+                    private$..showRcsPlot <- jmvcore::OptionBool$new("showRcsPlot", showRcsPlot, default = TRUE)
+                    private$..rcsXRange <- jmvcore::OptionList$new("rcsXRange", rcsXRange, options = list("p25_975", "p01_99", "full", "custom"), default = "p25_975")
+                    private$..rcsXMin <- jmvcore::OptionString$new("rcsXMin", rcsXMin, default = "")
+                    private$..rcsXMax <- jmvcore::OptionString$new("rcsXMax", rcsXMax, default = "")
+                    private$..rcsYLimit <- jmvcore::OptionBool$new("rcsYLimit", rcsYLimit, default = FALSE)
+                    private$..rcsYMin <- jmvcore::OptionNumber$new("rcsYMin", rcsYMin, default = 0.2, min = 0.001)
+                    private$..rcsYMax <- jmvcore::OptionNumber$new("rcsYMax", rcsYMax, default = 5, min = 0.05)
+                    private$..rcsLogY <- jmvcore::OptionBool$new("rcsLogY", rcsLogY, default = FALSE)
+                    private$..rcsShowRug <- jmvcore::OptionBool$new("rcsShowRug", rcsShowRug, default = TRUE)
+                    private$..adjCompRisks <- jmvcore::OptionBool$new("adjCompRisks", adjCompRisks, default = FALSE)
+                    self$.addOption(private$..rcsVars)
+                    self$.addOption(private$..rcsKnots)
+                    self$.addOption(private$..rcsRef)
+                    self$.addOption(private$..rcsRefValue)
+                    self$.addOption(private$..showRcsPlot)
+                    self$.addOption(private$..rcsXRange)
+                    self$.addOption(private$..rcsXMin)
+                    self$.addOption(private$..rcsXMax)
+                    self$.addOption(private$..rcsYLimit)
+                    self$.addOption(private$..rcsYMin)
+                    self$.addOption(private$..rcsYMax)
+                    self$.addOption(private$..rcsLogY)
+                    self$.addOption(private$..rcsShowRug)
+                    self$.addOption(private$..adjCompRisks)
+                }
+            ),
+            active = list(
+                rcsVars = function() private$..rcsVars$value,
+                rcsKnots = function() private$..rcsKnots$value,
+                rcsRef = function() private$..rcsRef$value,
+                rcsRefValue = function() private$..rcsRefValue$value,
+                showRcsPlot = function() private$..showRcsPlot$value,
+                rcsXRange = function() private$..rcsXRange$value,
+                rcsXMin = function() private$..rcsXMin$value,
+                rcsXMax = function() private$..rcsXMax$value,
+                rcsYLimit = function() private$..rcsYLimit$value,
+                rcsYMin = function() private$..rcsYMin$value,
+                rcsYMax = function() private$..rcsYMax$value,
+                rcsLogY = function() private$..rcsLogY$value,
+                rcsShowRug = function() private$..rcsShowRug$value,
+                adjCompRisks = function() private$..adjCompRisks$value
+            ),
+            private = list(
+                ..rcsVars = NA, ..rcsKnots = NA, ..rcsRef = NA, ..rcsRefValue = NA,
+                ..showRcsPlot = NA, ..rcsXRange = NA, ..rcsXMin = NA, ..rcsXMax = NA,
+                ..rcsYLimit = NA, ..rcsYMin = NA, ..rcsYMax = NA, ..rcsLogY = NA, ..rcsShowRug = NA,
+                ..adjCompRisks = NA
+            )
+        )
+        cls$new(
+            elapsed = elapsed, status = status, statusEvent = statusEvent,
+            covariates = covariates, group = group, subjectId = subjectId,
+            showKm = FALSE, showLogRank = FALSE,
+            showCox = showCox, coxFirth = coxFirth, coxForest = coxForest, coxAssump = coxAssump,
+            showCompRisks = showCompRisks, showFineGray = showFineGray,
+            compEvent = compEvent, compCensor = compCensor,
+            showCifTable = FALSE, showCifPlot = FALSE, showGrayTest = FALSE,
+            showAdjCurves = showAdjCurves, adjExposure = adjExposure
+        )
+    }
+
+    attach_rcs_srv_results <- function(analysis) {
+        opts <- analysis$options
+        make_rcs_tbl <- function(name, title) {
+            jmvcore::Table$new(
+                options = opts, name = name, title = title,
+                columns = list(
+                    list(name = "var", title = "Predictor", type = "text"),
+                    list(name = "knots", title = "Knots (k)", type = "integer"),
+                    list(name = "knotPos", title = "Knot Positions", type = "text"),
+                    list(name = "refVal", title = "Reference", type = "number"),
+                    list(name = "overallChi2", title = "Overall \u03c7\u00b2", type = "number"),
+                    list(name = "overallDf", title = "Overall df", type = "integer"),
+                    list(name = "overallP", title = "Overall p", type = "number", format = "zto,pvalue"),
+                    list(name = "nlChi2", title = "Non-linear \u03c7\u00b2", type = "number"),
+                    list(name = "nlDf", title = "Non-linear df", type = "integer"),
+                    list(name = "nlP", title = "Non-linearity p", type = "number", format = "zto,pvalue")
+                )
+            )
+        }
+        analysis$results$coxSection$add(make_rcs_tbl("coxRcsTable", "Restricted Cubic Splines \u2013 Non-linearity Test (Cox)"))
+        analysis$results$coxSection$add(jmvcore::Array$new(
+            options = opts, name = "coxRcsPlots", title = "Dose-Response Curves \u2013 Hazard Ratio",
+            template = jmvcore::Image$new(options = opts, name = "$key", width = 600, height = 450, renderFun = ".coxRcsPlot")
+        ))
+        analysis$results$compRisksSection$add(make_rcs_tbl("fgRcsTable", "Restricted Cubic Splines \u2013 Non-linearity Test (Fine-Gray)"))
+        analysis$results$compRisksSection$add(jmvcore::Array$new(
+            options = opts, name = "fgRcsPlots", title = "Dose-Response Curves \u2013 Subdistribution Hazard Ratio",
+            template = jmvcore::Image$new(options = opts, name = "$key", width = 600, height = 450, renderFun = ".fgRcsPlot")
+        ))
+        analysis
+    }
+
+    # Simulated survival cohort with strongly J/U-shaped non-linear hazard on biomarker
+    set.seed(88)
+    n <- 320
+    biomarker <- rnorm(n, mean = 30, sd = 6)
+    sex <- factor(sample(c("F", "M"), n, replace = TRUE))
+    arm <- factor(sample(c("Ctrl", "Trt"), n, replace = TRUE))
+    eta_h <- 0.05 * ((biomarker - 30)^2) + ifelse(sex == "M", 0.3, 0) + ifelse(arm == "Trt", -0.35, 0)
+    t_event <- 0.1 + rexp(n, rate = 0.015 * exp(pmin(eta_h, 5)))
+    t_cens <- runif(n, 2, 35)
+    t_obs <- pmin(t_event, t_cens)
+    ev_bin <- factor(ifelse(t_event <= t_cens, "Dead", "Alive"), levels = c("Alive", "Dead"))
+
+    # Competing risks event (cause1 driven nonlinearly by biomarker)
+    t_comp <- 0.1 + rexp(n, rate = 0.025)
+    t_fg <- pmin(t_event, t_comp, t_cens)
+    ev_cr <- factor(ifelse(t_event <= pmin(t_comp, t_cens), "Relapse",
+                    ifelse(t_comp <= pmin(t_event, t_cens), "DeathOther", "Censor")),
+                    levels = c("Censor", "Relapse", "DeathOther"))
+
+    df_srv <- data.frame(id = seq_len(n), time = t_obs, status = ev_bin, time_cr = t_fg, status_cr = ev_cr,
+                         biomarker = biomarker, sex = sex, arm = arm)
+
+    # 2. Standard Cox regression with RCS (k = 4, custom ref = 30, PH test, forest plot)
+    opts_cox <- make_rcs_srv_opts(
+        elapsed = "time", status = "status", statusEvent = "Dead",
+        covariates = "sex", rcsVars = "biomarker", group = "arm",
+        showCox = TRUE, coxFirth = FALSE, coxForest = TRUE, coxAssump = TRUE,
+        rcsKnots = "k4", rcsRef = "custom", rcsRefValue = "30",
+        rcsXRange = "p25_975", rcsYLimit = TRUE, rcsYMin = 0.3, rcsYMax = 8, rcsShowRug = TRUE
+    )
+    an_cox <- attach_rcs_srv_results(mSRVClass$new(options = opts_cox, data = df_srv))
+    an_cox$run()
+
+    cox_coef_df <- an_cox$results$coxSection$coxCoefTable$asDF
+    expect_true(all(c("biomarker (RCS linear)", "biomarker (RCS spline 1)", "biomarker (RCS spline 2)") %in% cox_coef_df$var))
+    expect_true("rcs_forest_note" %in% names(an_cox$results$coxSection$coxCoefTable$notes))
+    expect_true("harrell2015" %in% an_cox$results$coxSection$coxCoefTable$getRefs())
+    # Linear forest plot should only have non-RCS terms (arm, sex)
+    cox_f_vars <- an_cox$results$coxSection$coxForestPlot$state$coef_df$var
+    expect_false(any(grepl("RCS", cox_f_vars)))
+
+    # PH test table cleans RCS labels
+    expect_true(any(grepl("biomarker \\(RCS linear\\)", an_cox$results$coxSection$coxAssumpTable$asDF$var)))
+
+    cox_rcs_df <- an_cox$results$coxSection$get("coxRcsTable")$asDF
+    expect_equal(nrow(cox_rcs_df), 1L)
+    expect_equal(cox_rcs_df$var, "biomarker")
+    expect_equal(cox_rcs_df$knots, 4L)
+    expect_equal(cox_rcs_df$refVal, 30, tolerance = 1e-6)
+    expect_lt(cox_rcs_df$overallP, 0.001)
+    expect_lt(cox_rcs_df$nlP, 0.001)
+
+    priv_cox <- an_cox$.__enclos_env__$private
+    sum_cox <- priv_cox$.last_cox_rcs_summaries[["biomarker"]]
+    expect_true(isTRUE(sum_cox$ok))
+    ref_row_cox <- sum_cox$curve[which.min(abs(sum_cox$curve$x - 30)), ]
+    expect_equal(ref_row_cox$ratio, 1.0, tolerance = 1e-10)
+    expect_equal(ref_row_cox$lower, 1.0, tolerance = 1e-10)
+    expect_equal(ref_row_cox$upper, 1.0, tolerance = 1e-10)
+
+    # Render Cox HR dose-response curve PNG cleanly
+    cox_img <- an_cox$results$coxSection$get("coxRcsPlots")$get(key = "biomarker")
+    expect_true(!is.null(cox_img))
+    tmp_cox_png <- tempfile(fileext = ".png")
+    grDevices::png(tmp_cox_png, width = 600, height = 450)
+    gg_def <- suppressWarnings(jmvcore:::getGGTheme("default", 1, "spss"))
+    thm <- list(color = c("#333333", "#6B9DE8"), fill = c("#FFFFFF", "#A6C4F1"), palette = "jmv", bw = FALSE)
+    ok_cox_plot <- tryCatch(
+        priv_cox$.coxRcsPlot(cox_img, gg_def, thm),
+        finally = { if (grDevices::dev.cur() > 1L) grDevices::dev.off() }
+    )
+    expect_true(isTRUE(ok_cox_plot))
+    expect_true(file.exists(tmp_cox_png) && file.info(tmp_cox_png)$size > 1000)
+    unlink(tmp_cox_png)
+
+    # 3. Firth penalized Cox regression with RCS (3 knots, median ref)
+    if (requireNamespace("coxphf", quietly = TRUE)) {
+        opts_cf <- make_rcs_srv_opts(
+            elapsed = "time", status = "status", statusEvent = "Dead",
+            covariates = "sex", rcsVars = "biomarker",
+            showCox = TRUE, coxFirth = TRUE, rcsKnots = "k3", rcsRef = "median"
+        )
+        an_cf <- attach_rcs_srv_results(mSRVClass$new(options = opts_cf, data = df_srv))
+        an_cf$run()
+        cf_rcs_df <- an_cf$results$coxSection$get("coxRcsTable")$asDF
+        expect_equal(nrow(cf_rcs_df), 1L)
+        expect_equal(cf_rcs_df$knots, 3L)
+        expect_equal(cf_rcs_df$overallDf, 2L)
+        expect_equal(cf_rcs_df$nlDf, 1L)
+        expect_equal(cf_rcs_df$refVal, median(df_srv$biomarker), tolerance = 1e-6)
+        expect_lt(cf_rcs_df$nlP, 0.01)
+        expect_true(all(c("firth1993", "coxphf", "harrell2015") %in% an_cf$results$coxSection$coxCoefTable$getRefs()))
+    }
+
+    # 4. Fine-Gray Competing Risks regression with RCS (5 knots, robust sandwich SE & sHR dose-response plot)
+    opts_fg <- make_rcs_srv_opts(
+        elapsed = "time_cr", status = "status_cr", statusEvent = "Relapse",
+        covariates = "sex", rcsVars = "biomarker", subjectId = "id",
+        showCox = FALSE, showCompRisks = TRUE, showFineGray = TRUE,
+        compEvent = "Relapse", compCensor = "Censor",
+        rcsKnots = "k5", rcsRef = "mean", rcsXRange = "p01_99", rcsLogY = TRUE
+    )
+    an_fg <- attach_rcs_srv_results(mSRVClass$new(options = opts_fg, data = df_srv))
+    an_fg$run()
+
+    fg_coef_df <- an_fg$results$compRisksSection$fineGrayTable$asDF
+    expect_true(all(c("biomarker (RCS linear)", "biomarker (RCS spline 1)", "biomarker (RCS spline 2)", "biomarker (RCS spline 3)") %in% fg_coef_df$var))
+    expect_true("harrell2015" %in% an_fg$results$compRisksSection$fineGrayTable$getRefs())
+
+    fg_rcs_df <- an_fg$results$compRisksSection$get("fgRcsTable")$asDF
+    expect_equal(nrow(fg_rcs_df), 1L)
+    expect_equal(fg_rcs_df$var, "biomarker")
+    expect_equal(fg_rcs_df$knots, 5L)
+    expect_equal(fg_rcs_df$overallDf, 4L)
+    expect_equal(fg_rcs_df$nlDf, 3L)
+    expect_equal(fg_rcs_df$refVal, mean(df_srv$biomarker), tolerance = 1e-6)
+    expect_lt(fg_rcs_df$nlP, 0.01)
+
+    priv_fg <- an_fg$.__enclos_env__$private
+    fg_img <- an_fg$results$compRisksSection$get("fgRcsPlots")$get(key = "biomarker")
+    expect_true(!is.null(fg_img))
+    expect_equal(fg_img$state$ratio_label, "sHR")
+    tmp_fg_png <- tempfile(fileext = ".png")
+    grDevices::png(tmp_fg_png, width = 600, height = 450)
+    ok_fg_plot <- tryCatch(
+        priv_fg$.fgRcsPlot(fg_img, gg_def, thm),
+        finally = { if (grDevices::dev.cur() > 1L) grDevices::dev.off() }
+    )
+    expect_true(isTRUE(ok_fg_plot))
+    expect_true(file.exists(tmp_fg_png) && file.info(tmp_fg_png)$size > 1000)
+    unlink(tmp_fg_png)
+
+    # 5. Adjusted Survival Curves cleanly include non-linear RCS confounders alongside exposure
+    opts_adj <- make_rcs_srv_opts(
+        elapsed = "time", status = "status", statusEvent = "Dead",
+        covariates = "sex", rcsVars = "biomarker",
+        showCox = FALSE, showAdjCurves = TRUE, adjExposure = "arm",
+        rcsKnots = "k4"
+    )
+    an_adj <- attach_rcs_srv_results(mSRVClass$new(options = opts_adj, data = df_srv))
+    an_adj$run()
+    adj_sum <- an_adj$results$adjSection$adjSummaryTable$asDF
+    expect_true(all(is.finite(adj_sum$rmst)))
+
+    # 6. Cox section populated when ONLY rcsVars is provided (no covariates, no group)
+    opts_rcs_only <- make_rcs_srv_opts(
+        elapsed = "time", status = "status", statusEvent = "Dead",
+        covariates = NULL, group = NULL, rcsVars = "biomarker",
+        showCox = TRUE, rcsKnots = "k4"
+    )
+    an_rcs_only <- attach_rcs_srv_results(mSRVClass$new(options = opts_rcs_only, data = df_srv))
+    an_rcs_only$run()
+    expect_true(an_rcs_only$results$coxSection$coxFitTable$rowCount > 0)
+    expect_equal(an_rcs_only$results$coxSection$coxCoefTable$rowCount, 3L)
+    expect_equal(an_rcs_only$results$coxSection$get("coxRcsTable")$rowCount, 1L)
+    expect_true(!is.null(an_rcs_only$results$coxSection$get("coxRcsPlots")$get(key = "biomarker")))
+
+    # 7. adjCompRisks = TRUE with showCompRisks = FALSE switches Adjusted Curves to CIF/RMTL on 3-level data
+    df_cr3 <- df_srv
+    df_cr3$status_cr <- factor(
+        ifelse(df_srv$status == "Alive", "Censor",
+               ifelse(seq_len(n) %% 3L == 0L, "Other", "Dead")),
+        levels = c("Censor", "Dead", "Other")
+    )
+    opts_adj_cr <- make_rcs_srv_opts(
+        elapsed = "time", status = "status_cr", statusEvent = "Dead",
+        covariates = "sex", showCox = FALSE,
+        showAdjCurves = TRUE, adjExposure = "arm",
+        showCompRisks = FALSE, adjCompRisks = TRUE,
+        compEvent = "Dead", compCensor = "Censor"
+    )
+    an_adj_cr <- attach_rcs_srv_results(mSRVClass$new(options = opts_adj_cr, data = df_cr3))
+    an_adj_cr$run()
+    expect_identical(an_adj_cr$results$adjSection$adjPlot$state$mode, "cif")
+    expect_false("adj_cr_binary_note" %in% names(an_adj_cr$results$adjSection$adjSummaryTable$notes))
+    expect_true(isTRUE(opts_adj_cr$eval("(showCompRisks || adjCompRisks)")))
+    expect_false(isTRUE(opts_adj_cr$eval("(showCompRisks == FALSE && adjCompRisks == FALSE)")))
+    expect_identical(opts_adj_cr$eval("(showCompRisks == FALSE && adjCompRisks == FALSE)"), FALSE)
+    expect_identical(opts_adj$eval("(showCompRisks || adjCompRisks)"), FALSE)
+    expect_identical(opts_adj$eval("(showCompRisks == FALSE && adjCompRisks == FALSE)"), TRUE)
+
+    opts_show_cr <- make_rcs_srv_opts(
+        elapsed = "time", status = "status_cr", statusEvent = "Dead",
+        covariates = "sex", showCox = FALSE,
+        showAdjCurves = TRUE, adjExposure = "arm",
+        showCompRisks = TRUE, adjCompRisks = FALSE,
+        compEvent = "Dead", compCensor = "Censor"
+    )
+    an_show_cr <- attach_rcs_srv_results(mSRVClass$new(options = opts_show_cr, data = df_cr3))
+    an_show_cr$run()
+    df_a1 <- an_adj_cr$results$adjSection$adjSummaryTable$asDF
+    df_a2 <- an_show_cr$results$adjSection$adjSummaryTable$asDF
+    expect_equal(df_a1$cif, df_a2$cif, tolerance = 1e-6)
+    expect_equal(df_a1$rmst, df_a2$rmst, tolerance = 1e-6)
+
+    # 8. adjCompRisks = TRUE on binary status keeps survival mode and sets explanatory note
+    opts_adj_cr_bin <- make_rcs_srv_opts(
+        elapsed = "time", status = "status", statusEvent = "Dead",
+        covariates = "sex", showCox = FALSE,
+        showAdjCurves = TRUE, adjExposure = "arm",
+        showCompRisks = FALSE, adjCompRisks = TRUE
+    )
+    an_adj_cr_bin <- attach_rcs_srv_results(mSRVClass$new(options = opts_adj_cr_bin, data = df_srv))
+    an_adj_cr_bin$run()
+    expect_identical(an_adj_cr_bin$results$adjSection$adjPlot$state$mode, "survival")
+    expect_false(an_adj_cr_bin$results$adjSection$adjSummaryTable$getColumn("cif")$visible)
+    expect_true(an_adj_cr_bin$results$adjSection$adjSummaryTable$getColumn("median")$visible)
+    expect_true("adj_cr_binary_note" %in% names(an_adj_cr_bin$results$adjSection$adjSummaryTable$notes))
+
+    # 9. DESCRIPTION no longer lists unused adjustedCurves
+    desc_path <- list.files(c(".", "..", "../.."), pattern = "^DESCRIPTION$", full.names = TRUE)[1]
+    desc_txt <- paste(readLines(desc_path, warn = FALSE), collapse = "\n")
+    expect_false(grepl("adjustedCurves", desc_txt, fixed = TRUE))
 })

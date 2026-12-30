@@ -1,7 +1,7 @@
 Package: jYS
 Type: Package
 Title: jYS Extended Functions
-Version: 1.2.2
+Version: 1.2.3
 Author: Yuri Smolyakov
 Maintainer: Yuri Smolyakov <smolyakov@rambler.ru>
 Description: Extensions of the functionality of popular data analysis methods:
@@ -33,5 +33,5 @@ Imports: jmvcore (>= 0.8.5), R6, dendextend, corrplot, pROC,
 Remotes: NoahHellen/missr@de8a7bce98de39466c36e68c808c911f8481ab55,
          HansLandsheer/UncertainInterval@0055fc6fd7a872d356581e58db96f06f86f749ea,
          metinbulus/pwrss@b0e3cb0dd9547d575f7820a478bd4e880a15df49
-Suggests: shiny, testthat, adjustedCurves
+Suggests: shiny, testthat
 

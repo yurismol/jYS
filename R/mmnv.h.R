@@ -6,10 +6,26 @@ mMNVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
     inherit = jmvcore::Options,
     public = list(
         initialize = function(
+            dataFormat = "wide",
             rmCells = list(),
             rmFactorName = "Time",
+            mmrmDep = NULL,
+            mmrmVisit = NULL,
+            mmrmSubjectId = NULL,
             between = list(),
             covs = list(),
+            showMmrm = FALSE,
+            mmrmCovStruct = "un",
+            mmrmDfMethod = "kr",
+            mmrmCovByTime = TRUE,
+            mmrmPAdjust = "holm",
+            showMmrmFit = TRUE,
+            showMmrmAnova = TRUE,
+            showMmrmParams = FALSE,
+            showMmrmEmm = TRUE,
+            showMmrmContrasts = TRUE,
+            showMmrmCovMat = FALSE,
+            showMmrmPlot = TRUE,
             testPillai = TRUE,
             testWilks = TRUE,
             testHotelling = TRUE,
@@ -32,6 +48,13 @@ mMNVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 requiresData=TRUE,
                 ...)
 
+            private$..dataFormat <- jmvcore::OptionList$new(
+                "dataFormat",
+                dataFormat,
+                options=list(
+                    "wide",
+                    "long"),
+                default="wide")
             private$..rmCells <- jmvcore::OptionVariables$new(
                 "rmCells",
                 rmCells,
@@ -44,6 +67,36 @@ mMNVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 "rmFactorName",
                 rmFactorName,
                 default="Time")
+            private$..mmrmDep <- jmvcore::OptionVariable$new(
+                "mmrmDep",
+                mmrmDep,
+                suggested=list(
+                    "continuous"),
+                permitted=list(
+                    "numeric"),
+                required=FALSE)
+            private$..mmrmVisit <- jmvcore::OptionVariable$new(
+                "mmrmVisit",
+                mmrmVisit,
+                suggested=list(
+                    "nominal",
+                    "ordinal"),
+                permitted=list(
+                    "factor",
+                    "numeric"),
+                required=FALSE)
+            private$..mmrmSubjectId <- jmvcore::OptionVariable$new(
+                "mmrmSubjectId",
+                mmrmSubjectId,
+                suggested=list(
+                    "nominal",
+                    "ordinal",
+                    "id"),
+                permitted=list(
+                    "factor",
+                    "numeric",
+                    "id"),
+                required=FALSE)
             private$..between <- jmvcore::OptionVariables$new(
                 "between",
                 between,
@@ -61,6 +114,70 @@ mMNVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 permitted=list(
                     "numeric"),
                 default=list())
+            private$..showMmrm <- jmvcore::OptionBool$new(
+                "showMmrm",
+                showMmrm,
+                default=FALSE)
+            private$..mmrmCovStruct <- jmvcore::OptionList$new(
+                "mmrmCovStruct",
+                mmrmCovStruct,
+                options=list(
+                    "un",
+                    "toep",
+                    "toeph",
+                    "ar1",
+                    "arh1",
+                    "cs",
+                    "csh"),
+                default="un")
+            private$..mmrmDfMethod <- jmvcore::OptionList$new(
+                "mmrmDfMethod",
+                mmrmDfMethod,
+                options=list(
+                    "kr",
+                    "satterthwaite"),
+                default="kr")
+            private$..mmrmCovByTime <- jmvcore::OptionBool$new(
+                "mmrmCovByTime",
+                mmrmCovByTime,
+                default=TRUE)
+            private$..mmrmPAdjust <- jmvcore::OptionList$new(
+                "mmrmPAdjust",
+                mmrmPAdjust,
+                options=list(
+                    "none",
+                    "holm",
+                    "bonferroni",
+                    "bh"),
+                default="holm")
+            private$..showMmrmFit <- jmvcore::OptionBool$new(
+                "showMmrmFit",
+                showMmrmFit,
+                default=TRUE)
+            private$..showMmrmAnova <- jmvcore::OptionBool$new(
+                "showMmrmAnova",
+                showMmrmAnova,
+                default=TRUE)
+            private$..showMmrmParams <- jmvcore::OptionBool$new(
+                "showMmrmParams",
+                showMmrmParams,
+                default=FALSE)
+            private$..showMmrmEmm <- jmvcore::OptionBool$new(
+                "showMmrmEmm",
+                showMmrmEmm,
+                default=TRUE)
+            private$..showMmrmContrasts <- jmvcore::OptionBool$new(
+                "showMmrmContrasts",
+                showMmrmContrasts,
+                default=TRUE)
+            private$..showMmrmCovMat <- jmvcore::OptionBool$new(
+                "showMmrmCovMat",
+                showMmrmCovMat,
+                default=FALSE)
+            private$..showMmrmPlot <- jmvcore::OptionBool$new(
+                "showMmrmPlot",
+                showMmrmPlot,
+                default=TRUE)
             private$..testPillai <- jmvcore::OptionBool$new(
                 "testPillai",
                 testPillai,
@@ -132,10 +249,26 @@ mMNVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 showOutlierPlot,
                 default=FALSE)
 
+            self$.addOption(private$..dataFormat)
             self$.addOption(private$..rmCells)
             self$.addOption(private$..rmFactorName)
+            self$.addOption(private$..mmrmDep)
+            self$.addOption(private$..mmrmVisit)
+            self$.addOption(private$..mmrmSubjectId)
             self$.addOption(private$..between)
             self$.addOption(private$..covs)
+            self$.addOption(private$..showMmrm)
+            self$.addOption(private$..mmrmCovStruct)
+            self$.addOption(private$..mmrmDfMethod)
+            self$.addOption(private$..mmrmCovByTime)
+            self$.addOption(private$..mmrmPAdjust)
+            self$.addOption(private$..showMmrmFit)
+            self$.addOption(private$..showMmrmAnova)
+            self$.addOption(private$..showMmrmParams)
+            self$.addOption(private$..showMmrmEmm)
+            self$.addOption(private$..showMmrmContrasts)
+            self$.addOption(private$..showMmrmCovMat)
+            self$.addOption(private$..showMmrmPlot)
             self$.addOption(private$..testPillai)
             self$.addOption(private$..testWilks)
             self$.addOption(private$..testHotelling)
@@ -153,10 +286,26 @@ mMNVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..showOutlierPlot)
         }),
     active = list(
+        dataFormat = function() private$..dataFormat$value,
         rmCells = function() private$..rmCells$value,
         rmFactorName = function() private$..rmFactorName$value,
+        mmrmDep = function() private$..mmrmDep$value,
+        mmrmVisit = function() private$..mmrmVisit$value,
+        mmrmSubjectId = function() private$..mmrmSubjectId$value,
         between = function() private$..between$value,
         covs = function() private$..covs$value,
+        showMmrm = function() private$..showMmrm$value,
+        mmrmCovStruct = function() private$..mmrmCovStruct$value,
+        mmrmDfMethod = function() private$..mmrmDfMethod$value,
+        mmrmCovByTime = function() private$..mmrmCovByTime$value,
+        mmrmPAdjust = function() private$..mmrmPAdjust$value,
+        showMmrmFit = function() private$..showMmrmFit$value,
+        showMmrmAnova = function() private$..showMmrmAnova$value,
+        showMmrmParams = function() private$..showMmrmParams$value,
+        showMmrmEmm = function() private$..showMmrmEmm$value,
+        showMmrmContrasts = function() private$..showMmrmContrasts$value,
+        showMmrmCovMat = function() private$..showMmrmCovMat$value,
+        showMmrmPlot = function() private$..showMmrmPlot$value,
         testPillai = function() private$..testPillai$value,
         testWilks = function() private$..testWilks$value,
         testHotelling = function() private$..testHotelling$value,
@@ -173,10 +322,26 @@ mMNVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         showHePlot = function() private$..showHePlot$value,
         showOutlierPlot = function() private$..showOutlierPlot$value),
     private = list(
+        ..dataFormat = NA,
         ..rmCells = NA,
         ..rmFactorName = NA,
+        ..mmrmDep = NA,
+        ..mmrmVisit = NA,
+        ..mmrmSubjectId = NA,
         ..between = NA,
         ..covs = NA,
+        ..showMmrm = NA,
+        ..mmrmCovStruct = NA,
+        ..mmrmDfMethod = NA,
+        ..mmrmCovByTime = NA,
+        ..mmrmPAdjust = NA,
+        ..showMmrmFit = NA,
+        ..showMmrmAnova = NA,
+        ..showMmrmParams = NA,
+        ..showMmrmEmm = NA,
+        ..showMmrmContrasts = NA,
+        ..showMmrmCovMat = NA,
+        ..showMmrmPlot = NA,
         ..testPillai = NA,
         ..testWilks = NA,
         ..testHotelling = NA,
@@ -208,7 +373,8 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         meansTable = function() private$.items[["meansTable"]],
         profilePlot = function() private$.items[["profilePlot"]],
         hePlot = function() private$.items[["hePlot"]],
-        outlierPlot = function() private$.items[["outlierPlot"]]),
+        outlierPlot = function() private$.items[["outlierPlot"]],
+        mmrmSection = function() private$.items[["mmrmSection"]]),
     private = list(),
     public=list(
         initialize=function(options) {
@@ -234,12 +400,13 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 options=options,
                 name="multivariateTable",
                 title="Multivariate Tests",
-                visible=TRUE,
+                visible="(dataFormat == 'wide')",
                 refs=list(
                     "obrien1985",
                     "fox2019",
                     "olson1974"),
                 clearWith=list(
+                    "dataFormat",
                     "rmCells",
                     "rmFactorName",
                     "between",
@@ -288,11 +455,12 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 options=options,
                 name="univariateTable",
                 title="Tests of Within-Subjects Effects",
-                visible="(showUnivariate)",
+                visible="(dataFormat == 'wide' && showUnivariate)",
                 refs=list(
                     "greenhouse1959",
                     "huynh1976"),
                 clearWith=list(
+                    "dataFormat",
                     "rmCells",
                     "rmFactorName",
                     "between",
@@ -341,10 +509,11 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 options=options,
                 name="sphericityTable",
                 title="Sphericity Tests & Epsilon Corrections",
-                visible="(showSphericity)",
+                visible="(dataFormat == 'wide' && showSphericity)",
                 refs=list(
                     "obrien1985"),
                 clearWith=list(
+                    "dataFormat",
                     "rmCells",
                     "rmFactorName",
                     "between",
@@ -391,10 +560,11 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 options=options,
                 name="profileTable",
                 title="Profile Analysis",
-                visible="(showProfileAnalysis)",
+                visible="(dataFormat == 'wide' && showProfileAnalysis)",
                 refs=list(
                     "obrien1985"),
                 clearWith=list(
+                    "dataFormat",
                     "rmCells",
                     "rmFactorName",
                     "between",
@@ -437,8 +607,9 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 options=options,
                 name="contrastsTable",
                 title="Within-Subjects Contrasts",
-                visible="(showContrastsTable)",
+                visible="(dataFormat == 'wide' && showContrastsTable)",
                 clearWith=list(
+                    "dataFormat",
                     "rmCells",
                     "rmFactorName",
                     "between",
@@ -479,11 +650,12 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 options=options,
                 name="assumptionsTable",
                 title="Assumption Checks",
-                visible="(showAssumptionChecks)",
+                visible="(dataFormat == 'wide' && showAssumptionChecks)",
                 refs=list(
                     "box1949",
                     "mardia1970"),
                 clearWith=list(
+                    "dataFormat",
                     "rmCells",
                     "rmFactorName",
                     "between",
@@ -522,8 +694,9 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 options=options,
                 name="meansTable",
                 title="Descriptives",
-                visible="(showMeansTable)",
+                visible="(dataFormat == 'wide' && showMeansTable)",
                 clearWith=list(
+                    "dataFormat",
                     "rmCells",
                     "rmFactorName",
                     "between",
@@ -565,11 +738,12 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 options=options,
                 name="profilePlot",
                 title="Trajectory Plot",
-                visible="(showProfilePlot)",
+                visible="(dataFormat == 'wide' && showProfilePlot)",
                 width=650,
                 height=450,
                 renderFun=".plotProfile",
                 clearWith=list(
+                    "dataFormat",
                     "rmCells",
                     "rmFactorName",
                     "between",
@@ -579,12 +753,13 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 options=options,
                 name="hePlot",
                 title="Scatter with Data Ellipses",
-                visible="(showHePlot)",
+                visible="(dataFormat == 'wide' && showHePlot)",
                 requiresData=TRUE,
                 width=550,
                 height=450,
                 renderFun=".plotHe",
                 clearWith=list(
+                    "dataFormat",
                     "rmCells",
                     "rmFactorName",
                     "between",
@@ -593,15 +768,314 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 options=options,
                 name="outlierPlot",
                 title="Multivariate Outliers (Mahalanobis Distance)",
-                visible="(showOutlierPlot)",
+                visible="(dataFormat == 'wide' && showOutlierPlot)",
                 width=550,
                 height=400,
                 renderFun=".plotOutlier",
                 clearWith=list(
+                    "dataFormat",
                     "rmCells",
                     "rmFactorName",
                     "between",
-                    "covs")))}))
+                    "covs")))
+            self$add(R6::R6Class(
+                inherit = jmvcore::Group,
+                active = list(
+                    mmrmFitTable = function() private$.items[["mmrmFitTable"]],
+                    mmrmAnovaTable = function() private$.items[["mmrmAnovaTable"]],
+                    mmrmParamsTable = function() private$.items[["mmrmParamsTable"]],
+                    mmrmEmmTable = function() private$.items[["mmrmEmmTable"]],
+                    mmrmContrastsTable = function() private$.items[["mmrmContrastsTable"]],
+                    mmrmCovTable = function() private$.items[["mmrmCovTable"]],
+                    mmrmPlot = function() private$.items[["mmrmPlot"]]),
+                private = list(),
+                public=list(
+                    initialize=function(options) {
+                        super$initialize(
+                            options=options,
+                            name="mmrmSection",
+                            title="Mixed Model for Repeated Measures (MMRM)",
+                            refs=list(
+                    "mallinckrodt2008",
+                    "kenward1997",
+                    "fai1996"))
+                        self$add(jmvcore::Table$new(
+                            options=options,
+                            name="mmrmFitTable",
+                            title="MMRM Model Fit & Summary",
+                            visible="(showMmrmFit && (showMmrm || dataFormat == 'long'))",
+                            clearWith=list(
+                                "dataFormat",
+                                "rmCells",
+                                "rmFactorName",
+                                "mmrmDep",
+                                "mmrmVisit",
+                                "mmrmSubjectId",
+                                "between",
+                                "covs",
+                                "showMmrm",
+                                "mmrmCovStruct",
+                                "mmrmDfMethod",
+                                "mmrmCovByTime"),
+                            columns=list(
+                                list(
+                                    `name`="metric", 
+                                    `title`="Metric", 
+                                    `type`="text"),
+                                list(
+                                    `name`="value", 
+                                    `title`="Value", 
+                                    `type`="text"))))
+                        self$add(jmvcore::Table$new(
+                            options=options,
+                            name="mmrmAnovaTable",
+                            title="Type III Tests of Fixed Effects (MMRM)",
+                            visible="(showMmrmAnova && (showMmrm || dataFormat == 'long'))",
+                            clearWith=list(
+                                "dataFormat",
+                                "rmCells",
+                                "rmFactorName",
+                                "mmrmDep",
+                                "mmrmVisit",
+                                "mmrmSubjectId",
+                                "between",
+                                "covs",
+                                "showMmrm",
+                                "mmrmCovStruct",
+                                "mmrmDfMethod",
+                                "mmrmCovByTime"),
+                            columns=list(
+                                list(
+                                    `name`="term", 
+                                    `title`="Effect", 
+                                    `type`="text"),
+                                list(
+                                    `name`="f", 
+                                    `title`="F", 
+                                    `type`="number"),
+                                list(
+                                    `name`="df1", 
+                                    `title`="df1", 
+                                    `type`="integer"),
+                                list(
+                                    `name`="df2", 
+                                    `title`="df2", 
+                                    `type`="number"),
+                                list(
+                                    `name`="p", 
+                                    `title`="p", 
+                                    `type`="number", 
+                                    `format`="zto,pvalue"))))
+                        self$add(jmvcore::Table$new(
+                            options=options,
+                            name="mmrmParamsTable",
+                            title="Fixed Effects Parameter Estimates (MMRM)",
+                            visible="(showMmrmParams && (showMmrm || dataFormat == 'long'))",
+                            clearWith=list(
+                                "dataFormat",
+                                "rmCells",
+                                "rmFactorName",
+                                "mmrmDep",
+                                "mmrmVisit",
+                                "mmrmSubjectId",
+                                "between",
+                                "covs",
+                                "showMmrm",
+                                "mmrmCovStruct",
+                                "mmrmDfMethod",
+                                "mmrmCovByTime"),
+                            columns=list(
+                                list(
+                                    `name`="term", 
+                                    `title`="Term", 
+                                    `type`="text"),
+                                list(
+                                    `name`="est", 
+                                    `title`="Estimate", 
+                                    `type`="number"),
+                                list(
+                                    `name`="se", 
+                                    `title`="SE", 
+                                    `type`="number"),
+                                list(
+                                    `name`="df", 
+                                    `title`="df", 
+                                    `type`="number"),
+                                list(
+                                    `name`="t", 
+                                    `title`="t", 
+                                    `type`="number"),
+                                list(
+                                    `name`="p", 
+                                    `title`="p", 
+                                    `type`="number", 
+                                    `format`="zto,pvalue"),
+                                list(
+                                    `name`="ciLower", 
+                                    `title`="95% CI Lower", 
+                                    `type`="number"),
+                                list(
+                                    `name`="ciUpper", 
+                                    `title`="95% CI Upper", 
+                                    `type`="number"))))
+                        self$add(jmvcore::Table$new(
+                            options=options,
+                            name="mmrmEmmTable",
+                            title="Estimated Marginal Means (LS-Means)",
+                            visible="(showMmrmEmm && (showMmrm || dataFormat == 'long'))",
+                            clearWith=list(
+                                "dataFormat",
+                                "rmCells",
+                                "rmFactorName",
+                                "mmrmDep",
+                                "mmrmVisit",
+                                "mmrmSubjectId",
+                                "between",
+                                "covs",
+                                "showMmrm",
+                                "mmrmCovStruct",
+                                "mmrmDfMethod",
+                                "mmrmCovByTime"),
+                            columns=list(
+                                list(
+                                    `name`="group", 
+                                    `title`="Group", 
+                                    `type`="text"),
+                                list(
+                                    `name`="time", 
+                                    `title`="Time / Visit", 
+                                    `type`="text"),
+                                list(
+                                    `name`="n", 
+                                    `title`="N", 
+                                    `type`="integer"),
+                                list(
+                                    `name`="mean", 
+                                    `title`="LS-Mean", 
+                                    `type`="number"),
+                                list(
+                                    `name`="se", 
+                                    `title`="SE", 
+                                    `type`="number"),
+                                list(
+                                    `name`="df", 
+                                    `title`="df", 
+                                    `type`="number"),
+                                list(
+                                    `name`="ciLower", 
+                                    `title`="95% CI Lower", 
+                                    `type`="number"),
+                                list(
+                                    `name`="ciUpper", 
+                                    `title`="95% CI Upper", 
+                                    `type`="number"))))
+                        self$add(jmvcore::Table$new(
+                            options=options,
+                            name="mmrmContrastsTable",
+                            title="Pairwise Comparisons (MMRM)",
+                            visible="(showMmrmContrasts && (showMmrm || dataFormat == 'long'))",
+                            clearWith=list(
+                                "dataFormat",
+                                "rmCells",
+                                "rmFactorName",
+                                "mmrmDep",
+                                "mmrmVisit",
+                                "mmrmSubjectId",
+                                "between",
+                                "covs",
+                                "showMmrm",
+                                "mmrmCovStruct",
+                                "mmrmDfMethod",
+                                "mmrmCovByTime",
+                                "mmrmPAdjust"),
+                            columns=list(
+                                list(
+                                    `name`="time", 
+                                    `title`="Time / Visit", 
+                                    `type`="text"),
+                                list(
+                                    `name`="contrast", 
+                                    `title`="Contrast", 
+                                    `type`="text"),
+                                list(
+                                    `name`="est", 
+                                    `title`="Estimate", 
+                                    `type`="number"),
+                                list(
+                                    `name`="se", 
+                                    `title`="SE", 
+                                    `type`="number"),
+                                list(
+                                    `name`="df", 
+                                    `title`="df", 
+                                    `type`="number"),
+                                list(
+                                    `name`="t", 
+                                    `title`="t", 
+                                    `type`="number"),
+                                list(
+                                    `name`="p", 
+                                    `title`="p", 
+                                    `type`="number", 
+                                    `format`="zto,pvalue"),
+                                list(
+                                    `name`="pAdj", 
+                                    `title`="p adj.", 
+                                    `type`="number", 
+                                    `format`="zto,pvalue"),
+                                list(
+                                    `name`="ciLower", 
+                                    `title`="95% CI Lower", 
+                                    `type`="number"),
+                                list(
+                                    `name`="ciUpper", 
+                                    `title`="95% CI Upper", 
+                                    `type`="number"))))
+                        self$add(jmvcore::Table$new(
+                            options=options,
+                            name="mmrmCovTable",
+                            title="Estimated Residual Covariance / Correlation Matrix",
+                            visible="(showMmrmCovMat && (showMmrm || dataFormat == 'long'))",
+                            clearWith=list(
+                                "dataFormat",
+                                "rmCells",
+                                "rmFactorName",
+                                "mmrmDep",
+                                "mmrmVisit",
+                                "mmrmSubjectId",
+                                "between",
+                                "covs",
+                                "showMmrm",
+                                "mmrmCovStruct",
+                                "mmrmDfMethod",
+                                "mmrmCovByTime"),
+                            columns=list(
+                                list(
+                                    `name`="visit", 
+                                    `title`="Visit", 
+                                    `type`="text"))))
+                        self$add(jmvcore::Image$new(
+                            options=options,
+                            name="mmrmPlot",
+                            title="MMRM Trajectory Plot (LS-Means)",
+                            visible="(showMmrmPlot && (showMmrm || dataFormat == 'long'))",
+                            width=650,
+                            height=450,
+                            renderFun=".plotMmrm",
+                            clearWith=list(
+                                "dataFormat",
+                                "rmCells",
+                                "rmFactorName",
+                                "mmrmDep",
+                                "mmrmVisit",
+                                "mmrmSubjectId",
+                                "between",
+                                "covs",
+                                "showMmrm",
+                                "mmrmCovStruct",
+                                "mmrmDfMethod",
+                                "mmrmCovByTime",
+                                "plotError")))}))$new(options=options))}))
 
 mMNVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
     "mMNVBase",
@@ -629,10 +1103,26 @@ mMNVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' Repeated Measures MANOVA without sphericity assumption (O'Brien & Kaiser, 
 #' 1985) and Profile Analysis.
 #' @param data .
+#' @param dataFormat .
 #' @param rmCells .
 #' @param rmFactorName .
+#' @param mmrmDep .
+#' @param mmrmVisit .
+#' @param mmrmSubjectId .
 #' @param between .
 #' @param covs .
+#' @param showMmrm .
+#' @param mmrmCovStruct .
+#' @param mmrmDfMethod .
+#' @param mmrmCovByTime .
+#' @param mmrmPAdjust .
+#' @param showMmrmFit .
+#' @param showMmrmAnova .
+#' @param showMmrmParams .
+#' @param showMmrmEmm .
+#' @param showMmrmContrasts .
+#' @param showMmrmCovMat .
+#' @param showMmrmPlot .
 #' @param testPillai .
 #' @param testWilks .
 #' @param testHotelling .
@@ -661,6 +1151,13 @@ mMNVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #'   \code{results$profilePlot} \tab \tab \tab \tab \tab an image \cr
 #'   \code{results$hePlot} \tab \tab \tab \tab \tab an image \cr
 #'   \code{results$outlierPlot} \tab \tab \tab \tab \tab an image \cr
+#'   \code{results$mmrmSection$mmrmFitTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$mmrmSection$mmrmAnovaTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$mmrmSection$mmrmParamsTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$mmrmSection$mmrmEmmTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$mmrmSection$mmrmContrastsTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$mmrmSection$mmrmCovTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$mmrmSection$mmrmPlot} \tab \tab \tab \tab \tab an image \cr
 #' }
 #'
 #' Tables can be converted to data frames with \code{asDF} or \code{\link{as.data.frame}}. For example:
@@ -672,10 +1169,26 @@ mMNVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @export
 mMNV <- function(
     data,
+    dataFormat = "wide",
     rmCells = list(),
     rmFactorName = "Time",
+    mmrmDep,
+    mmrmVisit,
+    mmrmSubjectId,
     between = list(),
     covs = list(),
+    showMmrm = FALSE,
+    mmrmCovStruct = "un",
+    mmrmDfMethod = "kr",
+    mmrmCovByTime = TRUE,
+    mmrmPAdjust = "holm",
+    showMmrmFit = TRUE,
+    showMmrmAnova = TRUE,
+    showMmrmParams = FALSE,
+    showMmrmEmm = TRUE,
+    showMmrmContrasts = TRUE,
+    showMmrmCovMat = FALSE,
+    showMmrmPlot = TRUE,
     testPillai = TRUE,
     testWilks = TRUE,
     testHotelling = TRUE,
@@ -696,22 +1209,44 @@ mMNV <- function(
         stop("mMNV requires jmvcore to be installed (restart may be required)")
 
     if ( ! missing(rmCells)) rmCells <- jmvcore::resolveQuo(jmvcore::enquo(rmCells))
+    if ( ! missing(mmrmDep)) mmrmDep <- jmvcore::resolveQuo(jmvcore::enquo(mmrmDep))
+    if ( ! missing(mmrmVisit)) mmrmVisit <- jmvcore::resolveQuo(jmvcore::enquo(mmrmVisit))
+    if ( ! missing(mmrmSubjectId)) mmrmSubjectId <- jmvcore::resolveQuo(jmvcore::enquo(mmrmSubjectId))
     if ( ! missing(between)) between <- jmvcore::resolveQuo(jmvcore::enquo(between))
     if ( ! missing(covs)) covs <- jmvcore::resolveQuo(jmvcore::enquo(covs))
     if (missing(data))
         data <- jmvcore::marshalData(
             parent.frame(),
             `if`( ! missing(rmCells), rmCells, NULL),
+            `if`( ! missing(mmrmDep), mmrmDep, NULL),
+            `if`( ! missing(mmrmVisit), mmrmVisit, NULL),
+            `if`( ! missing(mmrmSubjectId), mmrmSubjectId, NULL),
             `if`( ! missing(between), between, NULL),
             `if`( ! missing(covs), covs, NULL))
 
     for (v in between) if (v %in% names(data)) data[[v]] <- as.factor(data[[v]])
 
     options <- mMNVOptions$new(
+        dataFormat = dataFormat,
         rmCells = rmCells,
         rmFactorName = rmFactorName,
+        mmrmDep = mmrmDep,
+        mmrmVisit = mmrmVisit,
+        mmrmSubjectId = mmrmSubjectId,
         between = between,
         covs = covs,
+        showMmrm = showMmrm,
+        mmrmCovStruct = mmrmCovStruct,
+        mmrmDfMethod = mmrmDfMethod,
+        mmrmCovByTime = mmrmCovByTime,
+        mmrmPAdjust = mmrmPAdjust,
+        showMmrmFit = showMmrmFit,
+        showMmrmAnova = showMmrmAnova,
+        showMmrmParams = showMmrmParams,
+        showMmrmEmm = showMmrmEmm,
+        showMmrmContrasts = showMmrmContrasts,
+        showMmrmCovMat = showMmrmCovMat,
+        showMmrmPlot = showMmrmPlot,
         testPillai = testPillai,
         testWilks = testWilks,
         testHotelling = testHotelling,

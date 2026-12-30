@@ -422,3 +422,277 @@ test_that("mLR Step 4: out-of-sample risk/misclassified, repeated CV AUC consist
     expect_true(isTRUE(ok))
     expect_false(any(grepl("Scale for|already present|Replacing|deprecated|legend\\.position", msgs, ignore.case = TRUE)))
 })
+
+test_that("RCS engine matches rms::rcs, tests non-linearity, handles Firth/selection/CV and renders dose-response plots", {
+    if (!exists(".", envir = .GlobalEnv, mode = "function")) .GlobalEnv$. <- jmvcore::.
+    if (!exists(".renderClassifierRocPlot", mode = "function")) {
+        r_roc <- list.files(c("R", "../../R", "../R"), pattern = "^classifier_roc\\.R$", full.names = TRUE)
+        if (length(r_roc) > 0) source(r_roc[1])
+    }
+    if (!exists(".rcsEvalBasis", mode = "function")) {
+        r_rcs <- list.files(c("R", "../../R", "../R"), pattern = "^rcs_helpers\\.R$", full.names = TRUE)
+        expect_true(length(r_rcs) >= 1)
+        source(r_rcs[1])
+    }
+    r_files <- list.files(c("R", "../../R", "../R"), pattern = "^mlr\\.[hb]\\.R$", full.names = TRUE)
+    for (rf in sort(r_files)) source(rf)
+
+    # 1. YAML metadata declarations check (pre-jmvtools compilation verification)
+    yml_a <- yaml::yaml.load_file(list.files(c("jamovi", "../../jamovi", "../jamovi"), pattern = "^mlr\\.a\\.yaml$", full.names = TRUE)[1])
+    yml_u <- yaml::yaml.load_file(list.files(c("jamovi", "../../jamovi", "../jamovi"), pattern = "^mlr\\.u\\.yaml$", full.names = TRUE)[1])
+    yml_r <- yaml::yaml.load_file(list.files(c("jamovi", "../../jamovi", "../jamovi"), pattern = "^mlr\\.r\\.yaml$", full.names = TRUE)[1])
+    opt_names <- vapply(yml_a$options, function(x) x$name, character(1))
+    expect_true(all(c("rcsVars", "rcsKnots", "rcsRef", "rcsRefValue", "showRcsPlot", "rcsXRange", "rcsXMin", "rcsXMax", "rcsYLimit", "rcsYMin", "rcsYMax", "rcsLogY", "rcsShowRug") %in% opt_names))
+    res_names <- vapply(yml_r$items, function(x) x$name, character(1))
+    expect_true(all(c("rcsTable", "rcsPlots") %in% res_names))
+    expect_false(is.null(yml_u))
+
+    # 2. Exact numerical equivalence of Harrell RCS basis against rms::rcs for k = 3, 4, 5
+    set.seed(2026)
+    x_num <- rnorm(250, mean = 50, sd = 12)
+    for (k in c(3L, 4L, 5L)) {
+        ki <- .rcsHarrellKnots(x_num, k)
+        expect_true(isTRUE(ki$ok))
+        expect_equal(ki$k_eff, k)
+        B_ours <- .rcsEvalBasis(x_num, ki$knots)
+        expect_equal(ncol(B_ours), k - 1L)
+        if (requireNamespace("rms", quietly = TRUE)) {
+            B_rms <- unclass(rms::rcs(x_num, parms = ki$knots))
+            expect_equal(
+                matrix(as.numeric(B_ours), nrow = nrow(B_ours)),
+                matrix(as.numeric(B_rms), nrow = nrow(B_rms)),
+                tolerance = 1e-11
+            )
+        }
+    }
+
+    # Tied / <3 distinct values edge-case handling
+    x_bin <- rep(c(0, 1), each = 50)
+    ki_bin <- .rcsHarrellKnots(x_bin, 4L)
+    expect_false(isTRUE(ki_bin$ok))
+    expect_equal(ki_bin$reason, "insufficient_unique")
+
+    x_zero <- c(rep(0, 80), seq(1, 20))
+    ki_zero <- .rcsHarrellKnots(x_zero, 5L)
+    expect_true(isTRUE(ki_zero$ok))
+    expect_true(all(diff(ki_zero$knots) > 0))
+
+    # Local test harness R6 classes binding new RCS options & results without modifying generated mlr.h.R
+    make_rcs_mlr_opts <- function(dep, refLevel, covs = NULL, rcsVars = NULL, factors = NULL,
+                                  method = "manual", firth = FALSE, partition = "kfold",
+                                  cv_folds = 3, val_split = 30, showForest = FALSE,
+                                  rcsKnots = "k4", rcsRef = "median", rcsRefValue = "",
+                                  showRcsPlot = TRUE, rcsXRange = "p25_975", rcsXMin = "", rcsXMax = "",
+                                  rcsYLimit = FALSE, rcsYMin = 0.2, rcsYMax = 5, rcsLogY = FALSE, rcsShowRug = TRUE) {
+        cls <- R6::R6Class("TestMlrRcsOptions", inherit = mLROptions,
+            public = list(
+                initialize = function(...) {
+                    super$initialize(...)
+                    private$..rcsVars <- jmvcore::OptionVariables$new("rcsVars", rcsVars, suggested = list("continuous"), permitted = list("numeric"))
+                    private$..rcsKnots <- jmvcore::OptionList$new("rcsKnots", rcsKnots, options = list("k3", "k4", "k5"), default = "k4")
+                    private$..rcsRef <- jmvcore::OptionList$new("rcsRef", rcsRef, options = list("median", "mean", "custom"), default = "median")
+                    private$..rcsRefValue <- jmvcore::OptionString$new("rcsRefValue", rcsRefValue, default = "")
+                    private$..showRcsPlot <- jmvcore::OptionBool$new("showRcsPlot", showRcsPlot, default = TRUE)
+                    private$..rcsXRange <- jmvcore::OptionList$new("rcsXRange", rcsXRange, options = list("p25_975", "p01_99", "full", "custom"), default = "p25_975")
+                    private$..rcsXMin <- jmvcore::OptionString$new("rcsXMin", rcsXMin, default = "")
+                    private$..rcsXMax <- jmvcore::OptionString$new("rcsXMax", rcsXMax, default = "")
+                    private$..rcsYLimit <- jmvcore::OptionBool$new("rcsYLimit", rcsYLimit, default = FALSE)
+                    private$..rcsYMin <- jmvcore::OptionNumber$new("rcsYMin", rcsYMin, default = 0.2, min = 0.001)
+                    private$..rcsYMax <- jmvcore::OptionNumber$new("rcsYMax", rcsYMax, default = 5, min = 0.05)
+                    private$..rcsLogY <- jmvcore::OptionBool$new("rcsLogY", rcsLogY, default = FALSE)
+                    private$..rcsShowRug <- jmvcore::OptionBool$new("rcsShowRug", rcsShowRug, default = TRUE)
+                    self$.addOption(private$..rcsVars)
+                    self$.addOption(private$..rcsKnots)
+                    self$.addOption(private$..rcsRef)
+                    self$.addOption(private$..rcsRefValue)
+                    self$.addOption(private$..showRcsPlot)
+                    self$.addOption(private$..rcsXRange)
+                    self$.addOption(private$..rcsXMin)
+                    self$.addOption(private$..rcsXMax)
+                    self$.addOption(private$..rcsYLimit)
+                    self$.addOption(private$..rcsYMin)
+                    self$.addOption(private$..rcsYMax)
+                    self$.addOption(private$..rcsLogY)
+                    self$.addOption(private$..rcsShowRug)
+                }
+            ),
+            active = list(
+                rcsVars = function() private$..rcsVars$value,
+                rcsKnots = function() private$..rcsKnots$value,
+                rcsRef = function() private$..rcsRef$value,
+                rcsRefValue = function() private$..rcsRefValue$value,
+                showRcsPlot = function() private$..showRcsPlot$value,
+                rcsXRange = function() private$..rcsXRange$value,
+                rcsXMin = function() private$..rcsXMin$value,
+                rcsXMax = function() private$..rcsXMax$value,
+                rcsYLimit = function() private$..rcsYLimit$value,
+                rcsYMin = function() private$..rcsYMin$value,
+                rcsYMax = function() private$..rcsYMax$value,
+                rcsLogY = function() private$..rcsLogY$value,
+                rcsShowRug = function() private$..rcsShowRug$value
+            ),
+            private = list(
+                ..rcsVars = NA, ..rcsKnots = NA, ..rcsRef = NA, ..rcsRefValue = NA,
+                ..showRcsPlot = NA, ..rcsXRange = NA, ..rcsXMin = NA, ..rcsXMax = NA,
+                ..rcsYLimit = NA, ..rcsYMin = NA, ..rcsYMax = NA, ..rcsLogY = NA, ..rcsShowRug = NA
+            )
+        )
+        cls$new(
+            dep = dep, refLevel = refLevel, covs = covs, factors = factors,
+            group = NULL, selgroup = NULL, method = method, firth = firth,
+            partition = partition, cv_folds = cv_folds, val_split = val_split,
+            showForest = showForest
+        )
+    }
+
+    attach_rcs_lr_results <- function(analysis) {
+        opts <- analysis$options
+        tbl <- jmvcore::Table$new(
+            options = opts, name = "rcsTable", title = "Restricted Cubic Splines \u2013 Non-linearity Test",
+            columns = list(
+                list(name = "var", title = "Predictor", type = "text"),
+                list(name = "knots", title = "Knots (k)", type = "integer"),
+                list(name = "knotPos", title = "Knot Positions", type = "text"),
+                list(name = "refVal", title = "Reference", type = "number"),
+                list(name = "overallChi2", title = "Overall \u03c7\u00b2", type = "number"),
+                list(name = "overallDf", title = "Overall df", type = "integer"),
+                list(name = "overallP", title = "Overall p", type = "number", format = "zto,pvalue"),
+                list(name = "nlChi2", title = "Non-linear \u03c7\u00b2", type = "number"),
+                list(name = "nlDf", title = "Non-linear df", type = "integer"),
+                list(name = "nlP", title = "Non-linearity p", type = "number", format = "zto,pvalue")
+            )
+        )
+        arr <- jmvcore::Array$new(
+            options = opts, name = "rcsPlots", title = "Dose-Response Curves (Odds Ratio)",
+            template = jmvcore::Image$new(options = opts, name = "$key", width = 600, height = 450, renderFun = ".rcsPlot")
+        )
+        analysis$results$add(tbl)
+        analysis$results$add(arr)
+        analysis
+    }
+
+    # 3. Simulated strong U-shaped binary dataset: log-odds increases away from x = 0
+    set.seed(77)
+    n <- 350
+    x_nl <- rnorm(n, mean = 25, sd = 5)
+    age <- rnorm(n, mean = 55, sd = 10)
+    lin_pred <- -2.2 + 0.14 * ((x_nl - 25)^2) + 0.03 * (age - 55)
+    y_prob <- plogis(lin_pred)
+    y_fac <- factor(ifelse(rbinom(n, 1, y_prob) == 1, "Event", "None"), levels = c("None", "Event"))
+    df_nl <- data.frame(outcome = y_fac, bmi = x_nl, age = age)
+
+    # Standard logistic regression with RCS (k = 4, custom ref = 25, p25_975 x-range, forest enabled)
+    opts_std <- make_rcs_mlr_opts(
+        dep = "outcome", refLevel = "None", covs = "age", rcsVars = "bmi",
+        method = "manual", firth = FALSE, partition = "kfold", showForest = TRUE,
+        rcsKnots = "k4", rcsRef = "custom", rcsRefValue = "25",
+        rcsXRange = "p25_975", rcsYLimit = TRUE, rcsYMin = 0.2, rcsYMax = 10, rcsShowRug = TRUE
+    )
+    an_std <- attach_rcs_lr_results(mLRClass$new(options = opts_std, data = df_nl))
+    an_std$run()
+
+    coef_df <- an_std$results$coeffTable$asDF
+    expect_true(any(grepl("^bmi \\(RCS linear\\)$", coef_df$term)))
+    expect_true(any(grepl("^bmi \\(RCS spline 1\\)$", coef_df$term)))
+    expect_true(any(grepl("^bmi \\(RCS spline 2\\)$", coef_df$term)))
+    rcs_rows_idx <- grep("RCS", coef_df$term)
+    expect_true(all(is.na(coef_df$stdBeta[rcs_rows_idx])))
+    expect_true("harrell2015" %in% an_std$results$coeffTable$getRefs())
+    expect_true("rcs_forest_note" %in% names(an_std$results$coeffTable$notes))
+    # Forest plot excludes RCS terms, leaving only "age"
+    f_state <- an_std$results$forestPlot$state
+    expect_equal(length(f_state), 1L)
+    expect_equal(f_state[[1]]$term, "age")
+
+    rcs_tbl_res <- an_std$results$get("rcsTable")
+    rcs_df <- rcs_tbl_res$asDF
+    expect_equal(nrow(rcs_df), 1L)
+    expect_equal(rcs_df$var, "bmi")
+    expect_equal(rcs_df$knots, 4L)
+    expect_equal(rcs_df$refVal, 25, tolerance = 1e-6)
+    expect_equal(rcs_df$overallDf, 3L)
+    expect_equal(rcs_df$nlDf, 2L)
+    expect_lt(rcs_df$overallP, 0.001)
+    expect_lt(rcs_df$nlP, 0.001)
+
+    # Check exact OR = 1.0 and CI = [1.0, 1.0] at x = x_ref = 25, plus x-limits within 2.5th-97.5th percentile
+    priv_std <- an_std$.__enclos_env__$private
+    sum_bmi <- priv_std$.last_rcs_summaries[["bmi"]]
+    expect_true(isTRUE(sum_bmi$ok))
+    q_bounds <- as.numeric(stats::quantile(df_nl$bmi, probs = c(0.025, 0.975), names = FALSE))
+    expect_equal(sum_bmi$x_min, q_bounds[1], tolerance = 1e-6)
+    expect_equal(sum_bmi$x_max, q_bounds[2], tolerance = 1e-6)
+    ref_pt <- sum_bmi$curve[which.min(abs(sum_bmi$curve$x - 25)), ]
+    expect_equal(ref_pt$ratio, 1.0, tolerance = 1e-10)
+    expect_equal(ref_pt$lower, 1.0, tolerance = 1e-10)
+    expect_equal(ref_pt$upper, 1.0, tolerance = 1e-10)
+    expect_true(all(sum_bmi$x_rug >= sum_bmi$x_min & sum_bmi$x_rug <= sum_bmi$x_max))
+
+    # Verify non-linearity Wald test against rms::lrm anova if available
+    if (requireNamespace("rms", quietly = TRUE)) {
+        fit_rms <- rms::lrm(as.numeric(outcome == "Event") ~ rms::rcs(bmi, sum_bmi$knots) + age, data = df_nl)
+        aov_rms <- anova(fit_rms)
+        expect_equal(rcs_df$nlChi2, as.numeric(aov_rms[" Nonlinear", "Chi-Square"]), tolerance = 1e-2)
+    }
+
+    # Render PNG dose-response OR plot cleanly
+    img_item <- an_std$results$get("rcsPlots")$get(key = "bmi")
+    expect_true(!is.null(img_item))
+    tmp_png <- tempfile(fileext = ".png")
+    grDevices::png(tmp_png, width = 600, height = 450)
+    gg_def <- suppressWarnings(jmvcore:::getGGTheme("default", 1, "spss"))
+    thm <- list(color = c("#333333", "#6B9DE8"), fill = c("#FFFFFF", "#A6C4F1"), palette = "jmv", bw = FALSE)
+    ok_plot <- tryCatch(
+        priv_std$.rcsPlot(img_item, gg_def, thm),
+        finally = { if (grDevices::dev.cur() > 1L) grDevices::dev.off() }
+    )
+    expect_true(isTRUE(ok_plot))
+    expect_true(file.exists(tmp_png) && file.info(tmp_png)$size > 1000)
+    unlink(tmp_png)
+
+    # 4. Firth penalized logistic regression with RCS (5 knots, median ref, log Y)
+    if (requireNamespace("logistf", quietly = TRUE)) {
+        opts_firth <- make_rcs_mlr_opts(
+            dep = "outcome", refLevel = "None", covs = NULL, rcsVars = "bmi",
+            method = "manual", firth = TRUE, partition = "holdout", val_split = 25,
+            rcsKnots = "k5", rcsRef = "median", rcsXRange = "full", rcsLogY = TRUE
+        )
+        an_firth <- attach_rcs_lr_results(mLRClass$new(options = opts_firth, data = df_nl))
+        an_firth$run()
+        rcs_f_df <- an_firth$results$get("rcsTable")$asDF
+        expect_equal(nrow(rcs_f_df), 1L)
+        expect_equal(rcs_f_df$knots, 5L)
+        expect_equal(rcs_f_df$overallDf, 4L)
+        expect_equal(rcs_f_df$nlDf, 3L)
+        expect_equal(rcs_f_df$refVal, median(df_nl$bmi), tolerance = 1e-6)
+        expect_lt(rcs_f_df$nlP, 0.01)
+        expect_true(all(c("firth1993", "logistf", "harrell2015") %in% an_firth$results$coeffTable$getRefs()))
+    }
+
+    # 5. Grouped stepwise (forward) selection keeps all RCS basis columns together + LASSO preserves spline hierarchy
+    opts_step <- make_rcs_mlr_opts(
+        dep = "outcome", refLevel = "None", covs = "age", rcsVars = "bmi",
+        method = "forward", firth = FALSE, partition = "kfold", rcsKnots = "k3"
+    )
+    an_step <- attach_rcs_lr_results(mLRClass$new(options = opts_step, data = df_nl))
+    an_step$run()
+    step_terms <- an_step$results$coeffTable$asDF$term
+    expect_true(all(c("bmi (RCS linear)", "bmi (RCS spline 1)") %in% step_terms))
+
+    opts_lasso <- make_rcs_mlr_opts(
+        dep = "outcome", refLevel = "None", covs = "age", rcsVars = "bmi",
+        method = "lasso", firth = FALSE, partition = "kfold", rcsKnots = "k4"
+    )
+    an_lasso <- attach_rcs_lr_results(mLRClass$new(options = opts_lasso, data = df_nl))
+    an_lasso$run()
+    lasso_terms <- an_lasso$results$coeffTable$asDF$term
+    if (any(grepl("^bmi \\(RCS", lasso_terms))) {
+        expect_true(all(c("bmi (RCS linear)", "bmi (RCS spline 1)", "bmi (RCS spline 2)") %in% lasso_terms))
+    }
+
+    # 6. Regression test: rcsTable visible expression evaluates to logical via jmvcore Options$eval
+    rcs_tbl_yml <- yml_r$items[[which(vapply(yml_r$items, function(x) identical(x$name, "rcsTable"), logical(1)))]]
+    opts_no_rcs <- make_rcs_mlr_opts(dep = "outcome", refLevel = "None", covs = "age", rcsVars = NULL)
+    expect_identical(opts_no_rcs$eval(rcs_tbl_yml$visible), FALSE)
+    expect_identical(opts_std$eval(rcs_tbl_yml$visible), TRUE)
+})

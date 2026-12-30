@@ -55,6 +55,13 @@ children:
             isTarget: true
             height: small
       - type: TargetLayoutBox
+        label: Restricted Cubic Splines (RCS)
+        children:
+          - type: VariablesListBox
+            name: rcsVars
+            isTarget: true
+            height: small
+      - type: TargetLayoutBox
         label: Exposure Variable (Adjusted Curves)
         children:
           - type: VariablesListBox
@@ -144,6 +151,64 @@ children:
                 enable: (showCox && showTimeDepEffects)
 
   - type: CollapseBox
+    label: Restricted Cubic Splines (RCS)
+    collapsed: true
+    stretchFactor: 1
+    children:
+      - type: ComboBox
+        name: rcsKnots
+        label: Number of Knots
+      - type: ComboBox
+        name: rcsRef
+        label: Reference Value
+      - type: TextBox
+        name: rcsRefValue
+        label: Custom Reference Value(s)
+        format: string
+        enable: (rcsRef:custom)
+      - type: CheckBox
+        name: showRcsPlot
+        label: Dose-Response Plot(s) (HR / sHR)
+        children:
+          - type: ComboBox
+            name: rcsXRange
+            label: Predictor X-Axis Range
+            enable: (showRcsPlot)
+          - type: TextBox
+            name: rcsXMin
+            label: X-Axis Minimum
+            format: string
+            enable: (showRcsPlot && rcsXRange:custom)
+          - type: TextBox
+            name: rcsXMax
+            label: X-Axis Maximum
+            format: string
+            enable: (showRcsPlot && rcsXRange:custom)
+          - type: CheckBox
+            name: rcsYLimit
+            label: Limit Y-Axis Range (HR / sHR)
+            enable: (showRcsPlot)
+            children:
+              - type: TextBox
+                name: rcsYMin
+                label: Y-Axis Minimum
+                format: number
+                enable: (showRcsPlot && rcsYLimit)
+              - type: TextBox
+                name: rcsYMax
+                label: Y-Axis Maximum
+                format: number
+                enable: (showRcsPlot && rcsYLimit)
+          - type: CheckBox
+            name: rcsLogY
+            label: Logarithmic Y-Axis
+            enable: (showRcsPlot)
+          - type: CheckBox
+            name: rcsShowRug
+            label: Show Rug Plot
+            enable: (showRcsPlot)
+
+  - type: CollapseBox
     label: Adjusted Survival Curves (Direct / G-computation)
     collapsed: true
     stretchFactor: 1
@@ -151,6 +216,12 @@ children:
       - type: CheckBox
         name: showAdjCurves
         children:
+          - type: CheckBox
+            name: adjCompRisks
+            enable: (showAdjCurves)
+          - type: Label
+            label: Event and censored levels can be customized under 'Competing Risks Analysis' below
+            enable: (showAdjCurves && adjCompRisks)
           - type: CheckBox
             name: adjCI
             enable: (showAdjCurves)
@@ -169,11 +240,14 @@ children:
           - type: LevelSelector
             name: compEvent
             label: Event of interest
-            enable: (showCompRisks && {return ui['status'].value()!==null;})
+            enable: ((showCompRisks || (showAdjCurves && adjCompRisks)) && {return ui['status'].value()!==null;})
           - type: LevelSelector
             name: compCensor
             label: Censored level
-            enable: (showCompRisks && {return ui['status'].value()!==null;})
+            enable: ((showCompRisks || (showAdjCurves && adjCompRisks)) && {return ui['status'].value()!==null;})
+          - type: Label
+            label: Also switches Adjusted Survival Curves to Adjusted CIF / RMTL (with 3+ status levels)
+            enable: (showCompRisks)
           - type: CheckBox
             name: showCifTable
             enable: (showCompRisks)
