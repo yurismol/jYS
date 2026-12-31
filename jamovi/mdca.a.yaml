@@ -82,6 +82,28 @@ options:
       type: Bool
       default: true
 
+    - name: showInbTable
+      title: Integrated / Continuous Net Benefit Table
+      type: Bool
+      default: true
+
+    - name: inbBootCI
+      title: Bootstrap 95% CI (Integrated NB)
+      type: Bool
+      default: false
+
+    - name: inbBootN
+      title: Bootstrap Replicates
+      type: Integer
+      min: 100
+      max: 5000
+      default: 500
+
+    - name: seed
+      title: Random Seed
+      type: Integer
+      default: 42
+
     - name: showDcaPlot
       title: Decision Curves Plot (Net Benefit)
       type: Bool

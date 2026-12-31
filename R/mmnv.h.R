@@ -25,6 +25,7 @@ mMNVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             showMmrmEmm = TRUE,
             showMmrmContrasts = TRUE,
             showMmrmCovMat = FALSE,
+            showMmrmCovComp = FALSE,
             showMmrmPlot = TRUE,
             testPillai = TRUE,
             testWilks = TRUE,
@@ -123,12 +124,17 @@ mMNVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 mmrmCovStruct,
                 options=list(
                     "un",
-                    "toep",
+                    "adh",
+                    "ad",
                     "toeph",
-                    "ar1",
+                    "toep",
                     "arh1",
+                    "ar1",
+                    "sp_exph",
+                    "sp_exp",
+                    "csh",
                     "cs",
-                    "csh"),
+                    "diag"),
                 default="un")
             private$..mmrmDfMethod <- jmvcore::OptionList$new(
                 "mmrmDfMethod",
@@ -173,6 +179,10 @@ mMNVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             private$..showMmrmCovMat <- jmvcore::OptionBool$new(
                 "showMmrmCovMat",
                 showMmrmCovMat,
+                default=FALSE)
+            private$..showMmrmCovComp <- jmvcore::OptionBool$new(
+                "showMmrmCovComp",
+                showMmrmCovComp,
                 default=FALSE)
             private$..showMmrmPlot <- jmvcore::OptionBool$new(
                 "showMmrmPlot",
@@ -268,6 +278,7 @@ mMNVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..showMmrmEmm)
             self$.addOption(private$..showMmrmContrasts)
             self$.addOption(private$..showMmrmCovMat)
+            self$.addOption(private$..showMmrmCovComp)
             self$.addOption(private$..showMmrmPlot)
             self$.addOption(private$..testPillai)
             self$.addOption(private$..testWilks)
@@ -305,6 +316,7 @@ mMNVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         showMmrmEmm = function() private$..showMmrmEmm$value,
         showMmrmContrasts = function() private$..showMmrmContrasts$value,
         showMmrmCovMat = function() private$..showMmrmCovMat$value,
+        showMmrmCovComp = function() private$..showMmrmCovComp$value,
         showMmrmPlot = function() private$..showMmrmPlot$value,
         testPillai = function() private$..testPillai$value,
         testWilks = function() private$..testWilks$value,
@@ -341,6 +353,7 @@ mMNVOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..showMmrmEmm = NA,
         ..showMmrmContrasts = NA,
         ..showMmrmCovMat = NA,
+        ..showMmrmCovComp = NA,
         ..showMmrmPlot = NA,
         ..testPillai = NA,
         ..testWilks = NA,
@@ -787,6 +800,7 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                     mmrmEmmTable = function() private$.items[["mmrmEmmTable"]],
                     mmrmContrastsTable = function() private$.items[["mmrmContrastsTable"]],
                     mmrmCovTable = function() private$.items[["mmrmCovTable"]],
+                    mmrmCovCompTable = function() private$.items[["mmrmCovCompTable"]],
                     mmrmPlot = function() private$.items[["mmrmPlot"]]),
                 private = list(),
                 public=list(
@@ -1054,6 +1068,56 @@ mMNVResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                                     `name`="visit", 
                                     `title`="Visit", 
                                     `type`="text"))))
+                        self$add(jmvcore::Table$new(
+                            options=options,
+                            name="mmrmCovCompTable",
+                            title="Covariance Structure Comparison (REML AIC / BIC)",
+                            visible="(showMmrmCovComp && (showMmrm || dataFormat == 'long'))",
+                            clearWith=list(
+                                "dataFormat",
+                                "rmCells",
+                                "rmFactorName",
+                                "mmrmDep",
+                                "mmrmVisit",
+                                "mmrmSubjectId",
+                                "between",
+                                "covs",
+                                "showMmrm",
+                                "mmrmCovByTime",
+                                "showMmrmCovComp"),
+                            columns=list(
+                                list(
+                                    `name`="structure", 
+                                    `title`="Covariance Structure", 
+                                    `type`="text"),
+                                list(
+                                    `name`="q", 
+                                    `title`="Params", 
+                                    `type`="integer"),
+                                list(
+                                    `name`="logLik", 
+                                    `title`="REML LogLik", 
+                                    `type`="number"),
+                                list(
+                                    `name`="aic", 
+                                    `title`="AIC", 
+                                    `type`="number"),
+                                list(
+                                    `name`="deltaAic", 
+                                    `title`="\u0394AIC", 
+                                    `type`="number"),
+                                list(
+                                    `name`="bic", 
+                                    `title`="BIC", 
+                                    `type`="number"),
+                                list(
+                                    `name`="deltaBic", 
+                                    `title`="\u0394BIC", 
+                                    `type`="number"),
+                                list(
+                                    `name`="conv", 
+                                    `title`="Status", 
+                                    `type`="text"))))
                         self$add(jmvcore::Image$new(
                             options=options,
                             name="mmrmPlot",
@@ -1122,6 +1186,7 @@ mMNVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param showMmrmEmm .
 #' @param showMmrmContrasts .
 #' @param showMmrmCovMat .
+#' @param showMmrmCovComp .
 #' @param showMmrmPlot .
 #' @param testPillai .
 #' @param testWilks .
@@ -1157,6 +1222,7 @@ mMNVBase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #'   \code{results$mmrmSection$mmrmEmmTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$mmrmSection$mmrmContrastsTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$mmrmSection$mmrmCovTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$mmrmSection$mmrmCovCompTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$mmrmSection$mmrmPlot} \tab \tab \tab \tab \tab an image \cr
 #' }
 #'
@@ -1188,6 +1254,7 @@ mMNV <- function(
     showMmrmEmm = TRUE,
     showMmrmContrasts = TRUE,
     showMmrmCovMat = FALSE,
+    showMmrmCovComp = FALSE,
     showMmrmPlot = TRUE,
     testPillai = TRUE,
     testWilks = TRUE,
@@ -1246,6 +1313,7 @@ mMNV <- function(
         showMmrmEmm = showMmrmEmm,
         showMmrmContrasts = showMmrmContrasts,
         showMmrmCovMat = showMmrmCovMat,
+        showMmrmCovComp = showMmrmCovComp,
         showMmrmPlot = showMmrmPlot,
         testPillai = testPillai,
         testWilks = testWilks,

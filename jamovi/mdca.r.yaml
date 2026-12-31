@@ -91,6 +91,111 @@ items:
             title: Clinical Superiority
             type: text
 
+    - name: inbTable
+      title: Integrated / Continuous Net Benefit Summary
+      type: Table
+      visible: (showInbTable)
+      clearWith:
+          - dep
+          - targetLevel
+          - probs
+          - scores
+          - threshMin
+          - threshMax
+          - threshStep
+          - harm
+          - recalibrate
+          - showInbTable
+          - inbBootCI
+          - inbBootN
+          - seed
+      columns:
+          - name: model
+            title: Model / Predictor
+            type: text
+          - name: inb
+            title: Integrated NB
+            type: number
+            format: zto
+          - name: inbLower
+            title: 95% CI Lower
+            type: number
+            format: zto
+            visible: (inbBootCI)
+          - name: inbUpper
+            title: 95% CI Upper
+            type: number
+            format: zto
+            visible: (inbBootCI)
+          - name: mean_nb
+            title: Mean NB
+            type: number
+            format: zto
+          - name: std_inb
+            title: Standardized iNB
+            type: number
+            format: zto
+          - name: delta_default
+            title: Gain vs Default
+            type: number
+            format: zto
+          - name: deltaLower
+            title: Gain 95% CI Lower
+            type: number
+            format: zto
+            visible: (inbBootCI)
+          - name: deltaUpper
+            title: Gain 95% CI Upper
+            type: number
+            format: zto
+            visible: (inbBootCI)
+
+    - name: inbCompTable
+      title: Pairwise Integrated Net Benefit Comparisons
+      type: Table
+      visible: (showInbTable && (length(probs) + length(scores)) > 1)
+      clearWith:
+          - dep
+          - targetLevel
+          - probs
+          - scores
+          - threshMin
+          - threshMax
+          - threshStep
+          - harm
+          - recalibrate
+          - showInbTable
+          - inbBootCI
+          - inbBootN
+          - seed
+      columns:
+          - name: comparison
+            title: Comparison
+            type: text
+          - name: delta_inb
+            title: Δ Integrated NB
+            type: number
+            format: zto
+          - name: delta_mean_nb
+            title: Δ Mean NB
+            type: number
+            format: zto
+          - name: ciLower
+            title: 95% CI Lower
+            type: number
+            format: zto
+            visible: (inbBootCI)
+          - name: ciUpper
+            title: 95% CI Upper
+            type: number
+            format: zto
+            visible: (inbBootCI)
+          - name: p
+            title: p
+            type: number
+            format: zto,pvalue
+            visible: (inbBootCI)
+
     - name: dcaPlot
       title: Decision Curves (Net Benefit vs Threshold)
       type: Image

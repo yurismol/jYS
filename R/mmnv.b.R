@@ -38,7 +38,7 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
         .clearMmrmResults = function() {
             mmrmSec <- private$.getOptionalChild(self$results, "mmrmSection")
             if (is.null(mmrmSec)) return()
-            for (tn in c("mmrmFitTable", "mmrmAnovaTable", "mmrmParamsTable", "mmrmEmmTable", "mmrmContrastsTable", "mmrmCovTable")) {
+            for (tn in c("mmrmFitTable", "mmrmAnovaTable", "mmrmParamsTable", "mmrmEmmTable", "mmrmContrastsTable", "mmrmCovTable", "mmrmCovCompTable")) {
                 tbl <- private$.getOptionalChild(mmrmSec, tn)
                 if (!is.null(tbl)) tbl$deleteRows()
             }
@@ -1647,7 +1647,17 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 )
             }
 
-            fit <- .mmrmFitReml(blocks, design$X, df_long$..mmrm_y, K, cov_struct = cov_struct)
+            vt <- .mmrmExtractVisitTimes(obs_visit_levels)
+            if (cov_struct %in% c("sp_exp", "sp_exph") && isTRUE(vt$fallback)) {
+                self$results$insert(1, jmvcore::Notice$new(
+                    self$options,
+                    name = "mmrmSpTimeFallbackNotice",
+                    type = jmvcore::NoticeType$INFO,
+                    content = .("Visit labels could not be parsed as strictly ordered numeric times for the spatial exponential structure; equally spaced indices (1..K) were used.")
+                ))
+            }
+
+            fit <- .mmrmFitReml(blocks, design$X, df_long$..mmrm_y, K, cov_struct = cov_struct, D_mat = vt$D_mat)
             if (!isTRUE(fit$ok)) {
                 jmvcore::reject(jmvcore::format(.("MMRM model fitting failed: {error}"), error = fit$error))
                 return()
@@ -1753,6 +1763,44 @@ mMNVClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             if (isTRUE(private$.getMnvOpt("showMmrmCovMat", FALSE))) {
                 private$.populateMmrmCovTable(mmrmSec, fit$Sigma, obs_visit_levels, cov_label)
             }
+
+            if (isTRUE(private$.getMnvOpt("showMmrmCovComp", FALSE))) {
+                comp_rows <- .mmrmCompareCovStructures(
+                    blocks = blocks,
+                    X_all = design$X,
+                    y_all = df_long$..mmrm_y,
+                    K = K,
+                    D_mat = vt$D_mat,
+                    selected_struct = cov_struct,
+                    selected_fit = fit,
+                    translate_fn = function(txt) .(txt),
+                    checkpoint_fn = function() private$.checkpoint()
+                )
+                private$.populateMmrmCovCompTable(mmrmSec, comp_rows)
+            }
+        },
+
+        .populateMmrmCovCompTable = function(mmrmSec, comp_rows) {
+            tbl <- private$.getOptionalChild(mmrmSec, "mmrmCovCompTable")
+            if (is.null(tbl)) return()
+            tbl$deleteRows()
+
+            for (r in comp_rows) {
+                tbl$addRow(rowKey = r$code, values = list(
+                    structure = r$structure,
+                    q = as.integer(r$q),
+                    logLik = r$logLik,
+                    aic = r$aic,
+                    deltaAic = r$deltaAic,
+                    bic = r$bic,
+                    deltaBic = r$deltaBic,
+                    conv = r$conv
+                ))
+            }
+            tbl$setNote(
+                "mmrm_cov_comp_note",
+                .("REML AIC and BIC compare covariance structures under identical fixed effects (lower values indicate better fit; Δ = difference from best model).")
+            )
         },
 
         .populateMmrmFitTable = function(mmrmSec, fit, inf, cov_label, df_label, n_complete, format_label) {

@@ -100,18 +100,28 @@ options:
       options:
         - title: Unstructured (UN)
           name:  un
-        - title: Toeplitz (TOEP)
-          name:  toep
+        - title: Heterogeneous Ante-Dependence (ADH)
+          name:  adh
+        - title: Ante-Dependence (AD)
+          name:  ad
         - title: Heterogeneous Toeplitz (TOEPH)
           name:  toeph
-        - title: Autoregressive AR(1)
-          name:  ar1
+        - title: Toeplitz (TOEP)
+          name:  toep
         - title: Heterogeneous AR(1) (ARH(1))
           name:  arh1
-        - title: Compound Symmetry (CS)
-          name:  cs
+        - title: Autoregressive AR(1)
+          name:  ar1
+        - title: Heterogeneous Spatial Exp (SP_EXPH)
+          name:  sp_exph
+        - title: Spatial Exponential (SP_EXP)
+          name:  sp_exp
         - title: Heterogeneous CS (CSH)
           name:  csh
+        - title: Compound Symmetry (CS)
+          name:  cs
+        - title: Diagonal / Independent Het. (DIAG)
+          name:  diag
       default: un
 
     - name: mmrmDfMethod
@@ -170,6 +180,11 @@ options:
 
     - name: showMmrmCovMat
       title: Estimated covariance / correlation matrix
+      type: Bool
+      default: false
+
+    - name: showMmrmCovComp
+      title: Compare covariance structures (REML AIC / BIC)
       type: Bool
       default: false
 

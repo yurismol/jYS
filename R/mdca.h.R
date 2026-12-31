@@ -16,6 +16,10 @@ mDCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             harm = 0,
             showDcaTable = TRUE,
             showWindowTable = TRUE,
+            showInbTable = TRUE,
+            inbBootCI = FALSE,
+            inbBootN = 500,
+            seed = 42,
             showDcaPlot = TRUE,
             showAvoidedPlot = TRUE,
             showImpactPlot = FALSE,
@@ -90,6 +94,24 @@ mDCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                 "showWindowTable",
                 showWindowTable,
                 default=TRUE)
+            private$..showInbTable <- jmvcore::OptionBool$new(
+                "showInbTable",
+                showInbTable,
+                default=TRUE)
+            private$..inbBootCI <- jmvcore::OptionBool$new(
+                "inbBootCI",
+                inbBootCI,
+                default=FALSE)
+            private$..inbBootN <- jmvcore::OptionInteger$new(
+                "inbBootN",
+                inbBootN,
+                min=100,
+                max=5000,
+                default=500)
+            private$..seed <- jmvcore::OptionInteger$new(
+                "seed",
+                seed,
+                default=42)
             private$..showDcaPlot <- jmvcore::OptionBool$new(
                 "showDcaPlot",
                 showDcaPlot,
@@ -143,6 +165,10 @@ mDCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
             self$.addOption(private$..harm)
             self$.addOption(private$..showDcaTable)
             self$.addOption(private$..showWindowTable)
+            self$.addOption(private$..showInbTable)
+            self$.addOption(private$..inbBootCI)
+            self$.addOption(private$..inbBootN)
+            self$.addOption(private$..seed)
             self$.addOption(private$..showDcaPlot)
             self$.addOption(private$..showAvoidedPlot)
             self$.addOption(private$..showImpactPlot)
@@ -163,6 +189,10 @@ mDCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         harm = function() private$..harm$value,
         showDcaTable = function() private$..showDcaTable$value,
         showWindowTable = function() private$..showWindowTable$value,
+        showInbTable = function() private$..showInbTable$value,
+        inbBootCI = function() private$..inbBootCI$value,
+        inbBootN = function() private$..inbBootN$value,
+        seed = function() private$..seed$value,
         showDcaPlot = function() private$..showDcaPlot$value,
         showAvoidedPlot = function() private$..showAvoidedPlot$value,
         showImpactPlot = function() private$..showImpactPlot$value,
@@ -182,6 +212,10 @@ mDCAOptions <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         ..harm = NA,
         ..showDcaTable = NA,
         ..showWindowTable = NA,
+        ..showInbTable = NA,
+        ..inbBootCI = NA,
+        ..inbBootN = NA,
+        ..seed = NA,
         ..showDcaPlot = NA,
         ..showAvoidedPlot = NA,
         ..showImpactPlot = NA,
@@ -199,6 +233,8 @@ mDCAResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
         instructions = function() private$.items[["instructions"]],
         dcaTable = function() private$.items[["dcaTable"]],
         windowTable = function() private$.items[["windowTable"]],
+        inbTable = function() private$.items[["inbTable"]],
+        inbCompTable = function() private$.items[["inbCompTable"]],
         dcaPlot = function() private$.items[["dcaPlot"]],
         avoidedPlot = function() private$.items[["avoidedPlot"]],
         impactPlot = function() private$.items[["impactPlot"]],
@@ -315,6 +351,126 @@ mDCAResults <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
                         `name`="status", 
                         `title`="Clinical Superiority", 
                         `type`="text"))))
+            self$add(jmvcore::Table$new(
+                options=options,
+                name="inbTable",
+                title="Integrated / Continuous Net Benefit Summary",
+                visible="(showInbTable)",
+                clearWith=list(
+                    "dep",
+                    "targetLevel",
+                    "probs",
+                    "scores",
+                    "threshMin",
+                    "threshMax",
+                    "threshStep",
+                    "harm",
+                    "recalibrate",
+                    "showInbTable",
+                    "inbBootCI",
+                    "inbBootN",
+                    "seed"),
+                columns=list(
+                    list(
+                        `name`="model", 
+                        `title`="Model / Predictor", 
+                        `type`="text"),
+                    list(
+                        `name`="inb", 
+                        `title`="Integrated NB", 
+                        `type`="number", 
+                        `format`="zto"),
+                    list(
+                        `name`="inbLower", 
+                        `title`="95% CI Lower", 
+                        `type`="number", 
+                        `format`="zto", 
+                        `visible`="(inbBootCI)"),
+                    list(
+                        `name`="inbUpper", 
+                        `title`="95% CI Upper", 
+                        `type`="number", 
+                        `format`="zto", 
+                        `visible`="(inbBootCI)"),
+                    list(
+                        `name`="mean_nb", 
+                        `title`="Mean NB", 
+                        `type`="number", 
+                        `format`="zto"),
+                    list(
+                        `name`="std_inb", 
+                        `title`="Standardized iNB", 
+                        `type`="number", 
+                        `format`="zto"),
+                    list(
+                        `name`="delta_default", 
+                        `title`="Gain vs Default", 
+                        `type`="number", 
+                        `format`="zto"),
+                    list(
+                        `name`="deltaLower", 
+                        `title`="Gain 95% CI Lower", 
+                        `type`="number", 
+                        `format`="zto", 
+                        `visible`="(inbBootCI)"),
+                    list(
+                        `name`="deltaUpper", 
+                        `title`="Gain 95% CI Upper", 
+                        `type`="number", 
+                        `format`="zto", 
+                        `visible`="(inbBootCI)"))))
+            self$add(jmvcore::Table$new(
+                options=options,
+                name="inbCompTable",
+                title="Pairwise Integrated Net Benefit Comparisons",
+                visible="(showInbTable && (length(probs) + length(scores)) > 1)",
+                clearWith=list(
+                    "dep",
+                    "targetLevel",
+                    "probs",
+                    "scores",
+                    "threshMin",
+                    "threshMax",
+                    "threshStep",
+                    "harm",
+                    "recalibrate",
+                    "showInbTable",
+                    "inbBootCI",
+                    "inbBootN",
+                    "seed"),
+                columns=list(
+                    list(
+                        `name`="comparison", 
+                        `title`="Comparison", 
+                        `type`="text"),
+                    list(
+                        `name`="delta_inb", 
+                        `title`="\u0394 Integrated NB", 
+                        `type`="number", 
+                        `format`="zto"),
+                    list(
+                        `name`="delta_mean_nb", 
+                        `title`="\u0394 Mean NB", 
+                        `type`="number", 
+                        `format`="zto"),
+                    list(
+                        `name`="ciLower", 
+                        `title`="95% CI Lower", 
+                        `type`="number", 
+                        `format`="zto", 
+                        `visible`="(inbBootCI)"),
+                    list(
+                        `name`="ciUpper", 
+                        `title`="95% CI Upper", 
+                        `type`="number", 
+                        `format`="zto", 
+                        `visible`="(inbBootCI)"),
+                    list(
+                        `name`="p", 
+                        `title`="p", 
+                        `type`="number", 
+                        `format`="zto,pvalue", 
+                        `visible`="(inbBootCI)"))))
             self$add(jmvcore::Image$new(
                 options=options,
                 name="dcaPlot",
@@ -468,6 +624,10 @@ mDCABase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #' @param harm .
 #' @param showDcaTable .
 #' @param showWindowTable .
+#' @param showInbTable .
+#' @param inbBootCI .
+#' @param inbBootN .
+#' @param seed .
 #' @param showDcaPlot .
 #' @param showAvoidedPlot .
 #' @param showImpactPlot .
@@ -481,6 +641,8 @@ mDCABase <- if (requireNamespace("jmvcore", quietly=TRUE)) R6::R6Class(
 #'   \code{results$instructions} \tab \tab \tab \tab \tab a html \cr
 #'   \code{results$dcaTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$windowTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$inbTable} \tab \tab \tab \tab \tab a table \cr
+#'   \code{results$inbCompTable} \tab \tab \tab \tab \tab a table \cr
 #'   \code{results$dcaPlot} \tab \tab \tab \tab \tab an image \cr
 #'   \code{results$avoidedPlot} \tab \tab \tab \tab \tab an image \cr
 #'   \code{results$impactPlot} \tab \tab \tab \tab \tab an image \cr
@@ -507,6 +669,10 @@ mDCA <- function(
     harm = 0,
     showDcaTable = TRUE,
     showWindowTable = TRUE,
+    showInbTable = TRUE,
+    inbBootCI = FALSE,
+    inbBootN = 500,
+    seed = 42,
     showDcaPlot = TRUE,
     showAvoidedPlot = TRUE,
     showImpactPlot = FALSE,
@@ -542,6 +708,10 @@ mDCA <- function(
         harm = harm,
         showDcaTable = showDcaTable,
         showWindowTable = showWindowTable,
+        showInbTable = showInbTable,
+        inbBootCI = inbBootCI,
+        inbBootN = inbBootN,
+        seed = seed,
         showDcaPlot = showDcaPlot,
         showAvoidedPlot = showAvoidedPlot,
         showImpactPlot = showImpactPlot,

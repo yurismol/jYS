@@ -2,21 +2,30 @@
 # ==============================================================================
 # Helper: Shared REML MMRM Engine & LS-Means Trajectory Plotter
 # Used by mMNV (Repeated Measures & Profile Analysis)
-# Implements profiled REML with visit-pattern grouping, 7 PD-guaranteed
+# Implements profiled REML with visit-pattern grouping, 12 PD-guaranteed
 # covariance structures, exact analytical Fisher information, Fai & Cornelius
 # (1996) Satterthwaite df, and Kenward & Roger (1997) adjusted inference.
 # ==============================================================================
 
+.mmrmAllCovStructs <- function() {
+    c("un", "adh", "ad", "toeph", "toep", "arh1", "ar1", "sp_exph", "sp_exp", "csh", "cs", "diag")
+}
+
 .mmrmCovStructLabel <- function(cov_struct, translate_fn = NULL) {
     tr <- function(txt) if (is.function(translate_fn)) translate_fn(txt) else txt
     switch(as.character(cov_struct)[1L],
-        "un"    = tr("Unstructured (UN)"),
-        "toep"  = tr("Toeplitz (TOEP)"),
-        "toeph" = tr("Heterogeneous Toeplitz (TOEPH)"),
-        "ar1"   = tr("Autoregressive AR(1)"),
-        "arh1"  = tr("Heterogeneous AR(1) (ARH(1))"),
-        "cs"    = tr("Compound Symmetry (CS)"),
-        "csh"   = tr("Heterogeneous CS (CSH)"),
+        "un"      = tr("Unstructured (UN)"),
+        "ad"      = tr("Ante-Dependence (AD)"),
+        "adh"     = tr("Heterogeneous Ante-Dependence (ADH)"),
+        "toep"    = tr("Toeplitz (TOEP)"),
+        "toeph"   = tr("Heterogeneous Toeplitz (TOEPH)"),
+        "ar1"     = tr("Autoregressive AR(1)"),
+        "arh1"    = tr("Heterogeneous AR(1) (ARH(1))"),
+        "sp_exp"  = tr("Spatial Exponential (SP_EXP)"),
+        "sp_exph" = tr("Heterogeneous Spatial Exp (SP_EXPH)"),
+        "cs"      = tr("Compound Symmetry (CS)"),
+        "csh"     = tr("Heterogeneous CS (CSH)"),
+        "diag"    = tr("Diagonal / Independent Het. (DIAG)"),
         tr("Unstructured (UN)")
     )
 }
@@ -33,15 +42,82 @@
 .mmrmCovParamCount <- function(K, cov_struct) {
     K <- as.integer(K)
     switch(as.character(cov_struct)[1L],
-        "un"    = as.integer(K * (K + 1L) / 2L),
-        "cs"    = 2L,
-        "csh"   = as.integer(K + 1L),
-        "ar1"   = 2L,
-        "arh1"  = as.integer(K + 1L),
-        "toep"  = as.integer(K),
-        "toeph" = as.integer(2L * K - 1L),
+        "un"      = as.integer(K * (K + 1L) / 2L),
+        "ad"      = as.integer(K),
+        "adh"     = as.integer(2L * K - 1L),
+        "cs"      = 2L,
+        "csh"     = as.integer(K + 1L),
+        "ar1"     = 2L,
+        "arh1"    = as.integer(K + 1L),
+        "sp_exp"  = 2L,
+        "sp_exph" = as.integer(K + 1L),
+        "toep"    = as.integer(K),
+        "toeph"   = as.integer(2L * K - 1L),
+        "diag"    = as.integer(K),
         as.integer(K * (K + 1L) / 2L)
     )
+}
+
+.mmrmExtractVisitTimes <- function(visit_levels) {
+    K <- length(visit_levels)
+    v_chr <- trimws(as.character(visit_levels))
+    # Try direct numeric conversion first
+    t_num <- suppressWarnings(as.numeric(v_chr))
+    fallback <- FALSE
+    if (any(!is.finite(t_num))) {
+        # Extract last numeric token from each label (e.g. "W0", "Day_14", "Visit 2.5")
+        t_ext <- unname(vapply(v_chr, function(lbl) {
+            m <- gregexpr("[-+]?[0-9]*\\.?[0-9]+", lbl, perl = TRUE)
+            vals <- regmatches(lbl, m)[[1L]]
+            if (length(vals) == 0L) return(NA_real_)
+            suppressWarnings(as.numeric(vals[length(vals)]))
+        }, numeric(1)))
+        if (all(is.finite(t_ext)) && length(unique(t_ext)) == K) {
+            diffs <- diff(t_ext)
+            if (all(diffs > 0)) {
+                t_num <- t_ext
+            } else if (all(diffs < 0)) {
+                t_num <- -t_ext
+            } else {
+                t_num <- as.numeric(seq_len(K))
+                fallback <- TRUE
+            }
+        } else {
+            t_num <- as.numeric(seq_len(K))
+            fallback <- TRUE
+        }
+    } else if (length(unique(t_num)) != K) {
+        t_num <- as.numeric(seq_len(K))
+        fallback <- TRUE
+    } else {
+        diffs <- diff(t_num)
+        if (all(diffs < 0)) {
+            t_num <- -t_num
+        } else if (!all(diffs > 0)) {
+            t_num <- as.numeric(seq_len(K))
+            fallback <- TRUE
+        }
+    }
+    step_scale <- if (K >= 2L) stats::median(diff(sort(t_num))) else 1
+    if (!is.finite(step_scale) || step_scale <= 0) step_scale <- 1
+    D_mat <- abs(outer(t_num, t_num, "-")) / step_scale
+    list(times = t_num, D_mat = D_mat, step_scale = step_scale, fallback = fallback)
+}
+
+.mmrmAdCor <- function(rhos) {
+    m <- length(rhos)
+    K <- m + 1L
+    R <- diag(1, K)
+    if (m == 0L) return(R)
+    for (a in seq_len(K - 1L)) {
+        prod_r <- 1
+        for (b in (a + 1L):K) {
+            prod_r <- prod_r * rhos[b - 1L]
+            R[a, b] <- prod_r
+            R[b, a] <- prod_r
+        }
+    }
+    R
 }
 
 .mmrmPacfToCor <- function(pacf_vec) {
@@ -68,7 +144,7 @@
     matrix(r_full[lag_mat], K, K)
 }
 
-.mmrmUnpackCov <- function(par, K, cov_struct) {
+.mmrmUnpackCov <- function(par, K, cov_struct, D_mat = NULL) {
     K <- as.integer(K)
     eps <- 1e-5
     if (cov_struct == "un") {
@@ -78,6 +154,19 @@
             L[lower.tri(L)] <- par[(K + 1L):length(par)]
         }
         S <- tcrossprod(L)
+        return(0.5 * (S + t(S)))
+    }
+    if (cov_struct == "ad") {
+        s2 <- exp(pmin(pmax(par[1L], -30), 30))
+        rhos <- (1 - eps) * tanh(par[2L:K])
+        R <- .mmrmAdCor(rhos)
+        return(s2 * R)
+    }
+    if (cov_struct == "adh") {
+        sds <- exp(pmin(pmax(par[seq_len(K)], -15), 15))
+        rhos <- (1 - eps) * tanh(par[(K + 1L):(2L * K - 1L)])
+        R <- .mmrmAdCor(rhos)
+        S <- outer(sds, sds) * R
         return(0.5 * (S + t(S)))
     }
     if (cov_struct == "cs") {
@@ -112,6 +201,19 @@
         S <- outer(sds, sds) * (rho^lag_mat)
         return(0.5 * (S + t(S)))
     }
+    if (cov_struct == "sp_exp") {
+        if (is.null(D_mat)) D_mat <- abs(outer(seq_len(K), seq_len(K), "-"))
+        s2 <- exp(pmin(pmax(par[1L], -30), 30))
+        phi <- exp(pmin(pmax(par[2L], -13), 4))
+        return(s2 * exp(-phi * D_mat))
+    }
+    if (cov_struct == "sp_exph") {
+        if (is.null(D_mat)) D_mat <- abs(outer(seq_len(K), seq_len(K), "-"))
+        sds <- exp(pmin(pmax(par[seq_len(K)], -15), 15))
+        phi <- exp(pmin(pmax(par[K + 1L], -13), 4))
+        S <- outer(sds, sds) * exp(-phi * D_mat)
+        return(0.5 * (S + t(S)))
+    }
     if (cov_struct == "toep") {
         s2 <- exp(pmin(pmax(par[1L], -30), 30))
         pacf <- (1 - eps) * tanh(par[2L:K])
@@ -125,6 +227,10 @@
         R <- .mmrmPacfToCor(pacf)
         S <- outer(sds, sds) * R
         return(0.5 * (S + t(S)))
+    }
+    if (cov_struct == "diag") {
+        s2_vec <- exp(pmin(pmax(par[seq_len(K)], -30), 30))
+        return(diag(s2_vec, K))
     }
     stop("Unsupported MMRM covariance structure: ", cov_struct)
 }
@@ -198,6 +304,14 @@
         L <- t(chol(S_pd))
         return(c(log(diag(L)), if (K >= 2L) L[lower.tri(L)] else numeric(0)))
     }
+    if (cov_struct == "ad") {
+        r_adj <- pmax(-0.85, pmin(0.85, lag1_cors))
+        return(c(log(mean(diag(S_pd))), atanh(r_adj)))
+    }
+    if (cov_struct == "adh") {
+        r_adj <- pmax(-0.85, pmin(0.85, lag1_cors))
+        return(c(log(sds_emp), atanh(r_adj)))
+    }
     if (cov_struct == "cs") {
         all_cors <- R_pd[upper.tri(R_pd)]
         rho_cs <- if (length(all_cors) > 0L && any(is.finite(all_cors))) mean(all_cors, na.rm = TRUE) else 0.2
@@ -218,11 +332,22 @@
     if (cov_struct == "arh1") {
         return(c(log(sds_emp), atanh(max(-0.9, min(0.9, rho1_init)))))
     }
+    if (cov_struct == "sp_exp") {
+        phi0 <- if (is.finite(rho1_init) && rho1_init > 0.05 && rho1_init < 0.99) -log(rho1_init) else 0.5
+        return(c(log(mean(diag(S_pd))), log(max(0.05, min(5.0, phi0)))))
+    }
+    if (cov_struct == "sp_exph") {
+        phi0 <- if (is.finite(rho1_init) && rho1_init > 0.05 && rho1_init < 0.99) -log(rho1_init) else 0.5
+        return(c(log(sds_emp), log(max(0.05, min(5.0, phi0)))))
+    }
     if (cov_struct == "toep") {
         return(c(log(mean(diag(S_pd))), rep(0, K - 1L)))
     }
     if (cov_struct == "toeph") {
         return(c(log(sds_emp), rep(0, K - 1L)))
+    }
+    if (cov_struct == "diag") {
+        return(log(pmax(diag(S_pd), 1e-8)))
     }
     stop("Unsupported MMRM covariance structure: ", cov_struct)
 }
@@ -240,8 +365,11 @@
     })
 }
 
-.mmrmFitReml <- function(blocks, X_all, y_all, K, cov_struct = "un") {
+.mmrmFitReml <- function(blocks, X_all, y_all, K, cov_struct = "un", D_mat = NULL) {
     K <- as.integer(K)
+    if (is.null(D_mat)) {
+        D_mat <- abs(outer(seq_len(K), seq_len(K), "-"))
+    }
     n_obs <- nrow(X_all)
     p_fix <- ncol(X_all)
     q <- .mmrmCovParamCount(K, cov_struct)
@@ -265,7 +393,7 @@
         if (any(!is.finite(par))) {
             return(NULL)
         }
-        Sigma <- tryCatch(.mmrmUnpackCov(par, K, cov_struct), error = function(e) NULL)
+        Sigma <- tryCatch(.mmrmUnpackCov(par, K, cov_struct, D_mat = D_mat), error = function(e) NULL)
         if (is.null(Sigma) || any(!is.finite(Sigma))) return(NULL)
         chol_S <- tryCatch(chol(Sigma), error = function(e) NULL)
         if (is.null(chol_S)) return(NULL)
@@ -353,8 +481,8 @@
         for (m in seq_len(q)) {
             p_plus <- par; p_plus[m] <- p_plus[m] + eps_fd
             p_minus <- par; p_minus[m] <- p_minus[m] - eps_fd
-            S_p <- tryCatch(.mmrmUnpackCov(p_plus, K, cov_struct), error = function(e) NULL)
-            S_m <- tryCatch(.mmrmUnpackCov(p_minus, K, cov_struct), error = function(e) NULL)
+            S_p <- tryCatch(.mmrmUnpackCov(p_plus, K, cov_struct, D_mat = D_mat), error = function(e) NULL)
+            S_m <- tryCatch(.mmrmUnpackCov(p_minus, K, cov_struct, D_mat = D_mat), error = function(e) NULL)
             if (is.null(S_p) || is.null(S_m)) {
                 grad[m] <- 0
                 next
@@ -451,6 +579,14 @@
     aic <- -2 * logLik + 2 * n_par_tot
     bic <- -2 * logLik + log(df_reml) * n_par_tot
 
+    sp_phi <- if (cov_struct == "sp_exp") {
+        exp(pmin(pmax(best_par[2L], -13), 4))
+    } else if (cov_struct == "sp_exph") {
+        exp(pmin(pmax(best_par[K + 1L], -13), 4))
+    } else {
+        NULL
+    }
+
     list(
         ok = TRUE,
         par = best_par,
@@ -466,6 +602,8 @@
         q = q,
         K = K,
         cov_struct = cov_struct,
+        D_mat = D_mat,
+        sp_phi = sp_phi,
         converged = (best_conv == 0L),
         conv_code = best_conv,
         conv_msg = best_msg,
@@ -474,7 +612,7 @@
     )
 }
 
-.mmrmNaturalDerivs <- function(Sigma, cov_struct) {
+.mmrmNaturalDerivs <- function(Sigma, cov_struct, D_mat = NULL, sp_phi = NULL) {
     K <- nrow(Sigma)
     zero_mat <- matrix(0, K, K)
     make_d2 <- function(q) {
@@ -714,6 +852,201 @@
         return(list(dSigma = dS, d2Sigma = d2))
     }
 
+    if (cov_struct == "diag") {
+        dS <- lapply(seq_len(K), function(a) {
+            M <- zero_mat
+            M[a, a] <- 1
+            M
+        })
+        return(list(dSigma = dS, d2Sigma = NULL))
+    }
+
+    if (cov_struct %in% c("ad", "adh")) {
+        sds <- sqrt(pmax(diag(Sigma), 1e-12))
+        s2 <- Sigma[1L, 1L]
+        rhos <- numeric(K - 1L)
+        for (m in seq_len(K - 1L)) {
+            rhos[m] <- if (cov_struct == "ad") Sigma[m, m + 1L] / s2 else Sigma[m, m + 1L] / (sds[m] * sds[m + 1L])
+        }
+        R <- .mmrmAdCor(rhos)
+        make_ad_dR <- function(m) {
+            M <- zero_mat
+            for (a in seq_len(m)) {
+                for (b in (m + 1L):K) {
+                    idx_l <- setdiff(a:(b - 1L), m)
+                    val <- if (length(idx_l) == 0L) 1 else prod(rhos[idx_l])
+                    M[a, b] <- val
+                    M[b, a] <- val
+                }
+            }
+            M
+        }
+        make_ad_d2R <- function(m, r) {
+            m1 <- min(m, r); m2 <- max(m, r)
+            M <- zero_mat
+            for (a in seq_len(m1)) {
+                for (b in (m2 + 1L):K) {
+                    idx_l <- setdiff(a:(b - 1L), c(m1, m2))
+                    val <- if (length(idx_l) == 0L) 1 else prod(rhos[idx_l])
+                    M[a, b] <- val
+                    M[b, a] <- val
+                }
+            }
+            M
+        }
+        dR_list <- lapply(seq_len(K - 1L), make_ad_dR)
+
+        if (cov_struct == "ad") {
+            q <- as.integer(K)
+            dS <- vector("list", q)
+            d2 <- make_d2(q)
+            dS[[1L]] <- R
+            for (m in seq_len(K - 1L)) {
+                dS[[1L + m]] <- s2 * dR_list[[m]]
+                d2[[1L, 1L + m]] <- dR_list[[m]]
+                d2[[1L + m, 1L]] <- dR_list[[m]]
+            }
+            if (K >= 3L) {
+                for (m in seq_len(K - 2L)) {
+                    for (r in (m + 1L):(K - 1L)) {
+                        M2 <- s2 * make_ad_d2R(m, r)
+                        d2[[1L + m, 1L + r]] <- M2
+                        d2[[1L + r, 1L + m]] <- M2
+                    }
+                }
+            }
+            return(list(dSigma = dS, d2Sigma = d2))
+        }
+
+        # adh
+        q <- as.integer(2L * K - 1L)
+        dS <- vector("list", q)
+        d2 <- make_d2(q)
+        sd_out <- outer(sds, sds)
+        for (a in seq_len(K)) {
+            M <- zero_mat
+            for (b in seq_len(K)) {
+                if (b == a) {
+                    M[a, a] <- 2 * sds[a]
+                } else {
+                    M[a, b] <- sds[b] * R[a, b]
+                    M[b, a] <- sds[b] * R[a, b]
+                }
+            }
+            dS[[a]] <- M
+            M2 <- zero_mat
+            M2[a, a] <- 2
+            d2[[a, a]] <- M2
+        }
+        for (m in seq_len(K - 1L)) {
+            dS[[K + m]] <- sd_out * dR_list[[m]]
+        }
+        for (a in seq_len(K)) {
+            for (b in seq_len(K)) {
+                if (b > a) {
+                    M2 <- zero_mat
+                    M2[a, b] <- R[a, b]
+                    M2[b, a] <- R[a, b]
+                    d2[[a, b]] <- M2
+                    d2[[b, a]] <- M2
+                }
+            }
+            for (m in seq_len(K - 1L)) {
+                dRm <- dR_list[[m]]
+                M2m <- zero_mat
+                for (b in seq_len(K)) {
+                    if (b != a) {
+                        val <- sds[b] * dRm[a, b]
+                        if (val != 0) {
+                            M2m[a, b] <- val
+                            M2m[b, a] <- val
+                        }
+                    }
+                }
+                d2[[a, K + m]] <- M2m
+                d2[[K + m, a]] <- M2m
+            }
+        }
+        if (K >= 3L) {
+            for (m in seq_len(K - 2L)) {
+                for (r in (m + 1L):(K - 1L)) {
+                    M2 <- sd_out * make_ad_d2R(m, r)
+                    d2[[K + m, K + r]] <- M2
+                    d2[[K + r, K + m]] <- M2
+                }
+            }
+        }
+        return(list(dSigma = dS, d2Sigma = d2))
+    }
+
+    if (cov_struct %in% c("sp_exp", "sp_exph")) {
+        if (is.null(D_mat)) D_mat <- abs(outer(seq_len(K), seq_len(K), "-"))
+        sds <- sqrt(pmax(diag(Sigma), 1e-12))
+        if (is.null(sp_phi) || !is.finite(sp_phi)) {
+            rho12 <- Sigma[1L, 2L] / (sds[1L] * sds[2L])
+            d12 <- D_mat[1L, 2L]
+            sp_phi <- if (is.finite(rho12) && rho12 > 0 && d12 > 0) -log(rho12) / d12 else 0.5
+        }
+        R <- exp(-sp_phi * D_mat)
+        dR <- -D_mat * R
+        d2R <- (D_mat^2) * R
+
+        if (cov_struct == "sp_exp") {
+            s2 <- Sigma[1L, 1L]
+            dS <- list(R, s2 * dR)
+            d2 <- make_d2(2L)
+            d2[[1L, 2L]] <- dR
+            d2[[2L, 1L]] <- dR
+            d2[[2L, 2L]] <- s2 * d2R
+            return(list(dSigma = dS, d2Sigma = d2))
+        }
+
+        # sp_exph
+        q <- as.integer(K + 1L)
+        dS <- vector("list", q)
+        d2 <- make_d2(q)
+        sd_out <- outer(sds, sds)
+        for (a in seq_len(K)) {
+            M <- zero_mat
+            for (b in seq_len(K)) {
+                if (b == a) {
+                    M[a, a] <- 2 * sds[a]
+                } else {
+                    M[a, b] <- sds[b] * R[a, b]
+                    M[b, a] <- sds[b] * R[a, b]
+                }
+            }
+            dS[[a]] <- M
+            M2 <- zero_mat
+            M2[a, a] <- 2
+            d2[[a, a]] <- M2
+        }
+        dS[[q]] <- sd_out * dR
+        d2[[q, q]] <- sd_out * d2R
+        for (a in seq_len(K)) {
+            for (b in seq_len(K)) {
+                if (b > a) {
+                    M2 <- zero_mat
+                    M2[a, b] <- R[a, b]
+                    M2[b, a] <- R[a, b]
+                    d2[[a, b]] <- M2
+                    d2[[b, a]] <- M2
+                }
+            }
+            M2p <- zero_mat
+            for (b in seq_len(K)) {
+                if (b != a) {
+                    val <- sds[b] * dR[a, b]
+                    M2p[a, b] <- val
+                    M2p[b, a] <- val
+                }
+            }
+            d2[[a, q]] <- M2p
+            d2[[q, a]] <- M2p
+        }
+        return(list(dSigma = dS, d2Sigma = d2))
+    }
+
     stop("Unsupported MMRM covariance structure: ", cov_struct)
 }
 
@@ -735,7 +1068,7 @@
 }
 
 .mmrmComputeInference <- function(fit, df_method = "kr") {
-    derivs <- .mmrmNaturalDerivs(fit$Sigma, fit$cov_struct)
+    derivs <- .mmrmNaturalDerivs(fit$Sigma, fit$cov_struct, D_mat = fit$D_mat, sp_phi = fit$sp_phi)
     dSigma <- derivs$dSigma
     d2Sigma <- derivs$d2Sigma
     q <- length(dSigma)
@@ -1381,4 +1714,89 @@
 
     print(p)
     TRUE
+}
+
+
+.mmrmCompareCovStructures <- function(blocks,
+                                      X_all,
+                                      y_all,
+                                      K,
+                                      D_mat = NULL,
+                                      selected_struct = "un",
+                                      selected_fit = NULL,
+                                      translate_fn = NULL,
+                                      checkpoint_fn = NULL) {
+    tr <- function(txt) if (is.function(translate_fn)) translate_fn(txt) else txt
+    structs <- .mmrmAllCovStructs()
+    rows <- list()
+
+    for (cs in structs) {
+        if (is.function(checkpoint_fn)) checkpoint_fn()
+        fit_cs <- if (identical(cs, selected_struct) && !is.null(selected_fit) && isTRUE(selected_fit$ok)) {
+            selected_fit
+        } else {
+            tryCatch(
+                .mmrmFitReml(blocks, X_all, y_all, K, cov_struct = cs, D_mat = D_mat),
+                error = function(e) list(ok = FALSE, error = conditionMessage(e))
+            )
+        }
+        lbl <- .mmrmCovStructLabel(cs, translate_fn = translate_fn)
+        if (isTRUE(fit_cs$ok)) {
+            rows[[length(rows) + 1L]] <- list(
+                code = cs,
+                structure = lbl,
+                q = as.integer(fit_cs$q),
+                logLik = as.numeric(fit_cs$logLik),
+                aic = as.numeric(fit_cs$aic),
+                deltaAic = NA_real_,
+                bic = as.numeric(fit_cs$bic),
+                deltaBic = NA_real_,
+                converged = isTRUE(fit_cs$converged),
+                ok = TRUE
+            )
+        } else {
+            rows[[length(rows) + 1L]] <- list(
+                code = cs,
+                structure = lbl,
+                q = as.integer(.mmrmCovParamCount(K, cs)),
+                logLik = NA_real_,
+                aic = NA_real_,
+                deltaAic = NA_real_,
+                bic = NA_real_,
+                deltaBic = NA_real_,
+                converged = FALSE,
+                ok = FALSE
+            )
+        }
+    }
+
+    aic_vals <- vapply(rows, function(r) if (isTRUE(r$ok) && is.finite(r$aic)) r$aic else Inf, numeric(1))
+    bic_vals <- vapply(rows, function(r) if (isTRUE(r$ok) && is.finite(r$bic)) r$bic else Inf, numeric(1))
+    min_aic <- min(aic_vals)
+    min_bic <- min(bic_vals)
+
+    for (i in seq_along(rows)) {
+        r <- rows[[i]]
+        if (!isTRUE(r$ok)) {
+            r$conv <- tr("Failed")
+        } else {
+            if (is.finite(min_aic)) r$deltaAic <- r$aic - min_aic
+            if (is.finite(min_bic)) r$deltaBic <- r$bic - min_bic
+            best_a <- is.finite(min_aic) && (abs(r$deltaAic) < 1e-6)
+            best_b <- is.finite(min_bic) && (abs(r$deltaBic) < 1e-6)
+            base_st <- if (isTRUE(r$converged)) tr("Converged") else tr("Not converged")
+            tag <- if (best_a && best_b) {
+                tr("Best AIC & BIC")
+            } else if (best_a) {
+                tr("Best AIC")
+            } else if (best_b) {
+                tr("Best BIC")
+            } else {
+                ""
+            }
+            r$conv <- if (nzchar(tag)) paste0(base_st, " (", tag, ")") else base_st
+        }
+        rows[[i]] <- r
+    }
+    rows
 }

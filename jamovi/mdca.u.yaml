@@ -63,6 +63,21 @@ children:
         name: showDcaTable
       - type: CheckBox
         name: showWindowTable
+      - type: CheckBox
+        name: showInbTable
+        children:
+          - type: CheckBox
+            name: inbBootCI
+            enable: (showInbTable)
+            children:
+              - type: TextBox
+                name: inbBootN
+                format: number
+                enable: (showInbTable && inbBootCI)
+              - type: TextBox
+                name: seed
+                format: number
+                enable: (showInbTable && inbBootCI)
       - type: ComboBox
         name: palBrewer
   - type: CollapseBox

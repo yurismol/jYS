@@ -112,6 +112,9 @@ children:
             name: showMmrmCovMat
             enable: (showMmrm || dataFormat:long)
           - type: CheckBox
+            name: showMmrmCovComp
+            enable: (showMmrm || dataFormat:long)
+          - type: CheckBox
             name: showMmrmPlot
             enable: (showMmrm || dataFormat:long)
   - type: CollapseBox

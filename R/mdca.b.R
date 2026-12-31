@@ -71,6 +71,7 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
 
             # Process model probabilities and continuous scores
             model_probs <- list()
+            raw_inputs <- list()
 
             # 1. Direct probabilities
             for (p_var in probs) {
@@ -96,6 +97,7 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 } else {
                     model_probs[[p_var]] <- raw_p
                 }
+                raw_inputs[[p_var]] <- list(type = "prob", raw = raw_p)
             }
 
             # 2. Continuous scores (converted to probabilities via univariate logistic model)
@@ -108,6 +110,7 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 if (!is.null(fit_score)) {
                     label <- paste0(s_var, " (", .("Score"), ")")
                     model_probs[[label]] <- as.numeric(stats::predict(fit_score, type="response"))
+                    raw_inputs[[label]] <- list(type = "score", raw = raw_s)
                 }
             }
 
@@ -132,18 +135,25 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
             odds <- thresholds / (1 - thresholds)
             nb_treat_all <- prevalence - (1 - prevalence) * odds - harm
             nb_treat_none <- rep(0, n_thresh)
-            cnb_treat_all <- private$.integrateTrapz(thresholds, nb_treat_all)
-            cnb_treat_none <- 0
+            nb_default <- pmax(nb_treat_all, 0)
+            inb_all <- private$.computeInbMetrics(thresholds, nb_treat_all, nb_default, prevalence)
+            inb_none <- private$.computeInbMetrics(thresholds, nb_treat_none, nb_default, prevalence)
+            cnb_treat_all <- inb_all$inb
+            cnb_treat_none <- inb_none$inb
 
             dca_results <- list(
                 thresholds = thresholds,
+                thresh_span = max(thresholds) - min(thresholds),
                 prevalence = prevalence,
                 n = n,
                 harm = harm,
                 nb_treat_all = nb_treat_all,
                 nb_treat_none = nb_treat_none,
+                nb_default = nb_default,
                 cnb_treat_all = cnb_treat_all,
                 cnb_treat_none = cnb_treat_none,
+                inb_treat_all = inb_all,
+                inb_treat_none = inb_none,
                 models = list()
             )
 
@@ -199,7 +209,7 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 max_nb_idx <- which.max(nb_vec)
                 max_nb_val <- nb_vec[max_nb_idx]
                 opt_thresh_val <- thresholds[max_nb_idx]
-                cnb_val <- private$.integrateTrapz(thresholds, nb_vec)
+                inb_m <- private$.computeInbMetrics(thresholds, nb_vec, nb_default, prevalence)
 
                 dca_results$models[[m_name]] <- list(
                     p_vec = p_vec,
@@ -213,7 +223,8 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                     avoid_20 = avoid_20_val,
                     status = status,
                     max_nb = max_nb_val,
-                    cnb = cnb_val,
+                    cnb = inb_m$inb,
+                    inb = inb_m,
                     opt_thresh = opt_thresh_val
                 )
             }
@@ -242,8 +253,278 @@ mDCAClass <- if (requireNamespace('jmvcore', quietly=TRUE)) R6::R6Class(
                 private$.populateWindowTable(dca_results)
             }
 
+            if (isTRUE(private$.getDcaOpt("showInbTable", TRUE))) {
+                boot_res <- NULL
+                if (isTRUE(private$.getDcaOpt("inbBootCI", FALSE))) {
+                    boot_n <- as.integer(private$.getDcaOpt("inbBootN", 500L))
+                    if (is.na(boot_n) || boot_n < 100L) boot_n <- 100L
+                    if (boot_n > 5000L) boot_n <- 5000L
+                    seed_val <- as.integer(private$.getDcaOpt("seed", 42L))
+                    if (is.na(seed_val)) seed_val <- 42L
+                    boot_res <- private$.computeInbBootstrap(
+                        y = y,
+                        model_probs = model_probs,
+                        raw_inputs = raw_inputs,
+                        thresholds = thresholds,
+                        harm = harm,
+                        recalibrate = isTRUE(self$options$recalibrate),
+                        B = boot_n,
+                        seed = seed_val
+                    )
+                }
+                private$.populateInbTable(dca_results, boot_res)
+                private$.populateInbCompTable(dca_results, boot_res)
+            }
+
             if (self$options$showCalTable) {
                 private$.populateCalTable(dca_results, y)
+            }
+        },
+
+        .getDcaOpt = function(name, default = NULL) {
+            if (!is.null(self$options) && name %in% names(self$options)) {
+                val <- self$options[[name]]
+                if (!is.null(val)) return(val)
+            }
+            default
+        },
+
+        .computeInbMetrics = function(thresholds, nb_vec, nb_default_vec, prevalence) {
+            span <- max(thresholds) - min(thresholds)
+            inb <- private$.integrateTrapz(thresholds, nb_vec)
+            mean_nb <- if (is.finite(span) && span > 0) inb / span else NA_real_
+            std_inb <- if (is.finite(span) && span > 0 && is.finite(prevalence) && prevalence > 0) {
+                inb / (prevalence * span)
+            } else {
+                NA_real_
+            }
+            delta_default <- private$.integrateTrapz(thresholds, nb_vec - nb_default_vec)
+            list(
+                inb = as.numeric(inb),
+                mean_nb = as.numeric(mean_nb),
+                std_inb = as.numeric(std_inb),
+                delta_default = as.numeric(delta_default)
+            )
+        },
+
+        .computeInbBootstrap = function(y, model_probs, raw_inputs, thresholds, harm, recalibrate, B = 500L, seed = 42L) {
+            old_seed <- if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) {
+                get(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+            } else NULL
+            has_old_seed <- !is.null(old_seed)
+            on.exit({
+                if (has_old_seed) {
+                    assign(".Random.seed", old_seed, envir = .GlobalEnv)
+                } else if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) {
+                    rm(".Random.seed", envir = .GlobalEnv)
+                }
+            }, add = TRUE)
+            set.seed(seed)
+
+            m_names <- names(model_probs)
+            n_mod <- length(m_names)
+            n_pos <- sum(y == 1)
+            n_neg <- sum(y == 0)
+            pos_idx <- which(y == 1)
+            neg_idx <- which(y == 0)
+            n_tot <- length(y)
+            prev <- n_pos / n_tot
+            odds <- thresholds / (1 - thresholds)
+            nb_all_b <- prev - (1 - prev) * odds - harm
+            nb_def_b <- pmax(nb_all_b, 0)
+            eps <- 1e-4
+
+            pair_keys <- character(0)
+            pair_i <- integer(0)
+            pair_j <- integer(0)
+            if (n_mod >= 2L) {
+                for (i in seq_len(n_mod - 1L)) {
+                    for (j in (i + 1L):n_mod) {
+                        pair_keys <- c(pair_keys, paste(m_names[i], "\u2013", m_names[j]))
+                        pair_i <- c(pair_i, i)
+                        pair_j <- c(pair_j, j)
+                    }
+                }
+            }
+
+            inb_mat <- matrix(NA_real_, nrow = B, ncol = n_mod)
+            delta_def_mat <- matrix(NA_real_, nrow = B, ncol = n_mod)
+            pair_mat <- if (length(pair_keys) > 0L) matrix(NA_real_, nrow = B, ncol = length(pair_keys)) else NULL
+            inb_all_val <- private$.integrateTrapz(thresholds, nb_all_b)
+            delta_all_val <- private$.integrateTrapz(thresholds, nb_all_b - nb_def_b)
+
+            calc_nb_vec <- function(p_b, y_b) {
+                n_t <- length(thresholds)
+                nb_v <- numeric(n_t)
+                for (ti in seq_len(n_t)) {
+                    pred_pos <- (p_b >= thresholds[ti])
+                    tp <- sum(pred_pos & (y_b == 1))
+                    fp <- sum(pred_pos & (y_b == 0))
+                    nb_v[ti] <- (tp / n_tot) - (fp / n_tot) * odds[ti] - harm
+                }
+                nb_v
+            }
+
+            for (b in seq_len(B)) {
+                if (b %% 50L == 0L) private$.checkpoint()
+                idx_b <- c(
+                    sample(pos_idx, n_pos, replace = TRUE),
+                    sample(neg_idx, n_neg, replace = TRUE)
+                )
+                y_b <- y[idx_b]
+
+                for (mi in seq_len(n_mod)) {
+                    mn <- m_names[mi]
+                    inp <- raw_inputs[[mn]]
+                    if (!is.null(inp) && identical(inp$type, "prob") && !recalibrate) {
+                        p_b <- inp$raw[idx_b]
+                    } else if (!is.null(inp) && identical(inp$type, "prob") && recalibrate) {
+                        raw_pb <- inp$raw[idx_b]
+                        logit_pb <- stats::qlogis(pmax(pmin(raw_pb, 1 - eps), eps))
+                        fit_b <- tryCatch(stats::glm(y_b ~ logit_pb, family = stats::binomial()), error = function(e) NULL)
+                        p_b <- if (!is.null(fit_b)) as.numeric(stats::predict(fit_b, type = "response")) else model_probs[[mn]][idx_b]
+                    } else if (!is.null(inp) && identical(inp$type, "score")) {
+                        raw_sb <- inp$raw[idx_b]
+                        fit_b <- tryCatch(stats::glm(y_b ~ raw_sb, family = stats::binomial()), error = function(e) NULL)
+                        p_b <- if (!is.null(fit_b)) as.numeric(stats::predict(fit_b, type = "response")) else model_probs[[mn]][idx_b]
+                    } else {
+                        p_b <- model_probs[[mn]][idx_b]
+                    }
+
+                    nb_v <- calc_nb_vec(p_b, y_b)
+                    inb_mat[b, mi] <- private$.integrateTrapz(thresholds, nb_v)
+                    delta_def_mat[b, mi] <- private$.integrateTrapz(thresholds, nb_v - nb_def_b)
+                }
+
+                if (!is.null(pair_mat)) {
+                    for (pk in seq_along(pair_keys)) {
+                        pair_mat[b, pk] <- inb_mat[b, pair_i[pk]] - inb_mat[b, pair_j[pk]]
+                    }
+                }
+            }
+
+            q_ci <- function(x) {
+                xf <- x[is.finite(x)]
+                if (length(xf) < 2L) return(c(NA_real_, NA_real_))
+                as.numeric(stats::quantile(xf, probs = c(0.025, 0.975), names = FALSE))
+            }
+            p_two <- function(x) {
+                xf <- x[is.finite(x)]
+                nv <- length(xf)
+                if (nv < 2L) return(NA_real_)
+                min(1, 2 * (min(sum(xf <= 0), sum(xf >= 0)) + 1) / (nv + 1))
+            }
+
+            models_ci <- list()
+            for (mi in seq_len(n_mod)) {
+                models_ci[[m_names[mi]]] <- list(
+                    inb = q_ci(inb_mat[, mi]),
+                    delta_default = q_ci(delta_def_mat[, mi])
+                )
+            }
+
+            pairs_ci <- list()
+            if (!is.null(pair_mat)) {
+                for (pk in seq_along(pair_keys)) {
+                    d_vec <- pair_mat[, pk]
+                    pairs_ci[[pair_keys[pk]]] <- list(
+                        ci = q_ci(d_vec),
+                        p = p_two(d_vec)
+                    )
+                }
+            }
+
+            list(
+                B = B,
+                seed = seed,
+                treat_all = list(inb = c(inb_all_val, inb_all_val), delta_default = c(delta_all_val, delta_all_val)),
+                treat_none = list(inb = c(0, 0), delta_default = c(private$.integrateTrapz(thresholds, -nb_def_b), private$.integrateTrapz(thresholds, -nb_def_b))),
+                models = models_ci,
+                pairs = pairs_ci
+            )
+        },
+
+        .populateInbTable = function(res, boot_res = NULL) {
+            tbl <- private$.getOptionalChild(self$results, "inbTable")
+            if (is.null(tbl)) return()
+            tbl$deleteRows()
+
+            add_inb_row <- function(rk, label, metrics, ci_entry = NULL) {
+                tbl$addRow(rowKey = rk, values = list(
+                    model = label,
+                    inb = metrics$inb,
+                    inbLower = if (!is.null(ci_entry)) ci_entry$inb[1] else NA_real_,
+                    inbUpper = if (!is.null(ci_entry)) ci_entry$inb[2] else NA_real_,
+                    mean_nb = metrics$mean_nb,
+                    std_inb = metrics$std_inb,
+                    delta_default = metrics$delta_default,
+                    deltaLower = if (!is.null(ci_entry)) ci_entry$delta_default[1] else NA_real_,
+                    deltaUpper = if (!is.null(ci_entry)) ci_entry$delta_default[2] else NA_real_
+                ))
+            }
+
+            add_inb_row("Treat All", .("Treat All"), res$inb_treat_all, if (!is.null(boot_res)) boot_res$treat_all else NULL)
+            add_inb_row("Treat None", .("Treat None"), res$inb_treat_none, if (!is.null(boot_res)) boot_res$treat_none else NULL)
+            for (m_name in names(res$models)) {
+                add_inb_row(m_name, m_name, res$models[[m_name]]$inb, if (!is.null(boot_res)) boot_res$models[[m_name]] else NULL)
+            }
+
+            th <- res$thresholds
+            tbl$setNote("inb_def", jmvcore::format(
+                .("<b>Integrated NB (iNB)</b>: trapezoidal area under the Net Benefit curve over [{t_lo}%, {t_hi}%]."),
+                t_lo = round(min(th) * 100, 1),
+                t_hi = round(max(th) * 100, 1)
+            ))
+            tbl$setNote("mean_nb_def", .("<b>Mean NB</b>: average Net Benefit across the evaluated threshold range (iNB divided by range width), directly comparable on the Net Benefit scale."))
+            tbl$setNote("std_inb_def", .("<b>Standardized iNB</b>: iNB divided by the maximum possible area of a perfect model (Prevalence × range width; ideal = 1.000, Treat None = 0.000)."))
+            tbl$setNote("delta_def", .("<b>Gain vs Default</b>: integrated Net Benefit gain over the best default strategy at each threshold: ∫[NB_model − max(NB_all, 0)] dpt."))
+            if (!is.null(boot_res)) {
+                tbl$setNote("boot_note", jmvcore::format(
+                    .("<b>Bootstrap CI</b>: stratified percentile 95% confidence intervals ({B} replicates, seed = {seed}). Treat All and Treat None hold prevalence fixed."),
+                    B = as.integer(boot_res$B),
+                    seed = as.integer(boot_res$seed)
+                ))
+            } else {
+                tbl$setNote("boot_note", NULL)
+            }
+        },
+
+        .populateInbCompTable = function(res, boot_res = NULL) {
+            tbl <- private$.getOptionalChild(self$results, "inbCompTable")
+            if (is.null(tbl)) return()
+            tbl$deleteRows()
+
+            m_names <- names(res$models)
+            if (length(m_names) < 2L) return()
+
+            span <- res$thresh_span
+            for (i in seq_len(length(m_names) - 1L)) {
+                for (j in (i + 1L):length(m_names)) {
+                    m1 <- m_names[i]
+                    m2 <- m_names[j]
+                    lbl <- paste(m1, "\u2013", m2)
+                    d_inb <- res$models[[m1]]$inb$inb - res$models[[m2]]$inb$inb
+                    d_mean <- if (is.finite(span) && span > 0) d_inb / span else NA_real_
+                    p_ci <- if (!is.null(boot_res)) boot_res$pairs[[lbl]] else NULL
+                    tbl$addRow(rowKey = lbl, values = list(
+                        comparison = lbl,
+                        delta_inb = d_inb,
+                        delta_mean_nb = d_mean,
+                        ciLower = if (!is.null(p_ci)) p_ci$ci[1] else NA_real_,
+                        ciUpper = if (!is.null(p_ci)) p_ci$ci[2] else NA_real_,
+                        p = if (!is.null(p_ci)) p_ci$p else NA_real_
+                    ))
+                }
+            }
+
+            if (!is.null(boot_res)) {
+                tbl$setNote("comp_note", jmvcore::format(
+                    .("Pairwise differences (Model 1 − Model 2) with stratified percentile bootstrap 95% CI and two-sided p-value ({B} replicates, seed = {seed})."),
+                    B = as.integer(boot_res$B),
+                    seed = as.integer(boot_res$seed)
+                ))
+            } else {
+                tbl$setNote("comp_note", .("Pairwise differences (Model 1 − Model 2) over the evaluated threshold range. Enable Bootstrap 95% CI for confidence intervals and p-values."))
             }
         },
 

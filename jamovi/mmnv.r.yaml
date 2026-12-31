@@ -555,6 +555,48 @@ items:
                   title: Visit
                   type: text
 
+          - name: mmrmCovCompTable
+            title: Covariance Structure Comparison (REML AIC / BIC)
+            type: Table
+            visible: (showMmrmCovComp && (showMmrm || dataFormat == 'long'))
+            clearWith:
+                - dataFormat
+                - rmCells
+                - rmFactorName
+                - mmrmDep
+                - mmrmVisit
+                - mmrmSubjectId
+                - between
+                - covs
+                - showMmrm
+                - mmrmCovByTime
+                - showMmrmCovComp
+            columns:
+                - name: structure
+                  title: Covariance Structure
+                  type: text
+                - name: q
+                  title: Params
+                  type: integer
+                - name: logLik
+                  title: REML LogLik
+                  type: number
+                - name: aic
+                  title: AIC
+                  type: number
+                - name: deltaAic
+                  title: ΔAIC
+                  type: number
+                - name: bic
+                  title: BIC
+                  type: number
+                - name: deltaBic
+                  title: ΔBIC
+                  type: number
+                - name: conv
+                  title: Status
+                  type: text
+
           - name: mmrmPlot
             title: MMRM Trajectory Plot (LS-Means)
             type: Image
